@@ -25,7 +25,7 @@ jobs:
           path: native-v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-gnu,aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android,armv7-linux-androideabi
       - name: Build Linux runtime and bridge
         run: |
           sudo apt-get update -qq
@@ -67,4 +67,84 @@ jobs:
             bin/linux/libdelirium_studio.so
             /tmp/import.log
             /tmp/smoke.log
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {branch: v4-ARM64, cpu: x86-64-v3}
+          - {branch: v4-NoAVX, cpu: x86-64}
+    env:
+      RUSTFLAGS: "-C target-cpu=${{ matrix.cpu }}"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          lfs: true
+      - uses: actions/checkout@v4
+        with:
+          repository: lucsss86/Open-Delirium-PlusPlus
+          ref: 9bd3d02ec2dc19651f11b17d1b256c580a5cfe3a
+          path: native-v4
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: bash
+        run: |
+          cd native-v4
+          cargo build --locked --release -p delirium-sdk --features hybrid
+          cd ..
+          cp native-v4/target/release/delirium_physics.dll bin/windows/
+          python bridge/build_windows.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v4-windows-bridge-${{ matrix.branch }}
+          path: bin/windows/*.dll
+          if-no-files-found: error
+  android:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {branch: v4-ARM64, target: aarch64-linux-android, clang: aarch64-linux-android26-clang, dest: bin}
+          - {branch: v4-ARM32, target: armv7-linux-androideabi, clang: armv7a-linux-androideabi26-clang, dest: bin/arm32}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          lfs: true
+      - uses: actions/checkout@v4
+        with:
+          repository: lucsss86/Open-Delirium-PlusPlus
+          ref: 9bd3d02ec2dc19651f11b17d1b256c580a5cfe3a
+          path: native-v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: bash tools/setup_feature_android.sh
+      - name: Compile SDK and matching bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd native-v4
+          cargo build --locked --release -p delirium-sdk --features hybrid --target ${{ matrix.target }}
+          cd ..
+          DEST="${{ matrix.dest }}"
+          mkdir -p "$DEST"
+          cp native-v4/target/${{ matrix.target }}/release/libdelirium_physics.so "$DEST/libdelirium_room.so"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.clang }}" -fPIC -O2 -fno-stack-protector -fvisibility=hidden -ffreestanding -shared -nostdlib -Wl,-soname,libdelirium_studio.so -Wl,--no-as-needed -Wl,--allow-shlib-undefined -L"$DEST" -o "$DEST/libdelirium_studio.so" bridge/bridge.c -l:libdelirium_room.so
+          python3 - "$DEST" <<'PY'
+          import subprocess,sys
+          p=sys.argv[1]
+          def symbols(file,flag):
+              return {l.split()[-1].split('@')[0] for l in subprocess.check_output(['nm','-D',flag,file],text=True).splitlines() if l.split() and l.split()[-1].startswith('nm_')}
+          need=symbols(p+'/libdelirium_studio.so','--undefined-only')
+          have=symbols(p+'/libdelirium_room.so','--defined-only')
+          assert need and have and not need-have, sorted(need-have)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v4-android-bridge-${{ matrix.branch }}
+          path: ${{ matrix.dest }}/*.so
           if-no-files-found: error
