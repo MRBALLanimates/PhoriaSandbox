@@ -1,0 +1,203 @@
+name: Install verified optimized V4 SDKs and export
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/install-optimized-v4.yml']
+permissions:
+  contents: read
+env:
+  GODOT_VERSION: 4.7.2-stable
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {branch: v4-ARM32, artifact: v4-android-arm32, source: libdelirium_physics.so, dest: bin/arm32/libdelirium_room.so, bridge: bin/arm32/libdelirium_studio.so, arch: ARM}
+          - {branch: v4-ARM64, artifact: v4-windows-avx2, source: delirium_physics.dll, dest: bin/windows/delirium_physics.dll, bridge: bin/windows/delirium_studio.dll, arch: PE}
+          - {branch: v4-NoAVX, artifact: v4-windows-no-avx, source: delirium_physics.dll, dest: bin/windows/delirium_physics.dll, bridge: bin/windows/delirium_studio.dll, arch: PE}
+          - {branch: v4-Linux, artifact: v4-linux-no-avx, source: libdelirium_physics.so, dest: bin/linux/libdelirium_room.so, bridge: bin/linux/libdelirium_studio.so, arch: X86}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          lfs: true
+      - name: Verify source run and download approved artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          gh api repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/52163021880 | jq -e '.head_sha == "606a62762683e171236eb8bcca1ed5a60b51a65d" and .conclusion == "success"'
+          gh run download 52163021880 -R lucsss86/Open-Delirium-PlusPlus -n "$ARTIFACT" -D /tmp/approved-sdk
+      - name: Verify ABI and install only approved runtime
+        env:
+          SOURCE: ${{ matrix.source }}
+          DEST: ${{ matrix.dest }}
+          BRIDGE: ${{ matrix.bridge }}
+          ARCH: ${{ matrix.arch }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          mapfile -t candidates < <(find /tmp/approved-sdk -type f -name "$SOURCE")
+          test "${#candidates[@]}" = 1
+          test -s "$DEST"
+          test -s "$BRIDGE"
+          python3 - "${candidates[0]}" "$DEST" "$BRIDGE" "$ARCH" <<'PY'
+          import subprocess as sp, sys, re
+          new,old,bridge,arch=sys.argv[1:]
+          def run(*a): return sp.check_output(a,text=True)
+          if arch == 'PE':
+              def exports(p):
+                  t=run('objdump','-p',p)
+                  t=t.split('[Ordinal/Name Pointer] Table')[1]
+                  return set(re.findall(r'^\s*\[\s*\d+\]\s+(nm_\w+)',t,re.M))
+              assert 'pei-x86-64' in run('objdump','-f',new)
+              need=exports(old)
+              have=exports(new)
+              imports=set(re.findall(r'\bnm_\w+',run('objdump','-p',bridge)))
+              need |= imports
+          else:
+              def symbols(p,flag):
+                  return {l.split()[-1].split('@')[0] for l in run('nm','-D',flag,p).splitlines() if l.split() and l.split()[-1].startswith('nm_')}
+              hdr=run('readelf','-h',new)
+              assert ('ARM' if arch=='ARM' else 'X86-64') in hdr
+              need=symbols(old,'--defined-only') | symbols(bridge,'--undefined-only')
+              have=symbols(new,'--defined-only')
+          assert need and have and not need-have, sorted(need-have)
+          print('ABI verified:',len(need),'required symbols')
+          PY
+          cp "${candidates[0]}" "$DEST"
+          LOCK="NATIVE-SDK-LOCK-OPTIMIZED-$ARTIFACT.txt"
+          printf 'Source commit: 606a62762683e171236eb8bcca1ed5a60b51a65d\nSource run: 52163021880\nArtifact: %s\n' "$ARTIFACT" > "$LOCK"
+          sha256sum "$DEST" >> "$LOCK"
+          sha256sum -c <(tail -n 1 "$LOCK")
+          printf '\nOwner authorized one-time optimized runtime installation from run 52163021880, source 606a62762683e171236eb8bcca1ed5a60b51a65d. See %s. Other binaries remain frozen.\n' "$LOCK" >> AGENTS.md
+          git add -f "$DEST" "$LOCK" AGENTS.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Install verified optimized V4 runtime ($ARTIFACT)"
+          git push origin HEAD:${{ matrix.branch }}
+  build:
+    needs: install
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {branch: v4-ARM32, target: ARM32, preset: Android ARM32, bits: 32}
+          - {branch: v4-ARM64, target: ARM64, preset: Android, bits: 64}
+          - {branch: v4-ARM64, target: Windows-AVX, preset: Windows Desktop x64, bits: 0}
+          - {branch: v4-NoAVX, target: Windows-NoAVX, preset: Windows Desktop x64, bits: 0}
+          - {branch: v4-Linux, target: Linux-x64, preset: Linux x86_64, bits: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          lfs: true
+      - uses: actions/setup-java@v4
+        if: matrix.bits != 0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Godot and templates
+        run: |
+          set -euxo pipefail
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/editor.zip
+          unzip -qo /tmp/editor.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot*
+          echo "GODOT_BIN=$(find /tmp/godot -type f -name 'Godot*' | head -1)" >> "$GITHUB_ENV"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_export_templates.tpz" -o /tmp/templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          unzip -jo /tmp/templates.tpz 'templates/android_release.apk' 'templates/windows_release_x86_64.exe' 'templates/linux_release.x86_64' -d "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+      - name: Prepare Android
+        if: matrix.bits != 0
+        env:
+          BITS: ${{ matrix.bits }}
+        run: |
+          set -euxo pipefail
+          if [[ "$BITS" == 32 ]]; then export TARGET=armv7-linux-androideabi CLANG=armv7a-linux-androideabi26-clang; else export TARGET=aarch64-linux-android CLANG=aarch64-linux-android26-clang; fi
+          bash tools/setup_feature_android.sh
+          if [[ "$BITS" == 32 ]]; then cp bin/arm32/*.so bin/; fi
+          mkdir -p "$HOME/.config/godot"
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$ANDROID_HOME" "$JAVA_HOME" > "$HOME/.config/godot/editor_settings-4.7.tres"
+      - uses: actions/cache@v4
+        if: matrix.bits != 0
+        with:
+          path: ~/.cache/optiphoria-signing
+          key: delirium-signing-${{ matrix.bits }}-v1
+      - name: Android signing
+        if: matrix.bits != 0
+        run: |
+          mkdir -p "$HOME/.cache/optiphoria-signing"
+          key="$HOME/.cache/optiphoria-signing/debug.keystore"
+          if [[ ! -s "$key" ]]; then keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Phoria"; fi
+          echo "OPTI_KEYSTORE=$key" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$key" >> "$GITHUB_ENV"
+          echo 'GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey' >> "$GITHUB_ENV"
+          echo 'GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android' >> "$GITHUB_ENV"
+      - name: Verify installed runtime lock
+        env:
+          TARGET_NAME: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET_NAME" in
+            ARM64) echo 'e89537628e3c66b83661ec88622e8120b35d879ba609517d1b53deb3e8a44fec  bin/libdelirium_room.so' | sha256sum -c - ;;
+            ARM32) tail -n 1 NATIVE-SDK-LOCK-OPTIMIZED-v4-android-arm32.txt | sha256sum -c - ;;
+            Windows-AVX) tail -n 1 NATIVE-SDK-LOCK-OPTIMIZED-v4-windows-avx2.txt | sha256sum -c - ;;
+            Windows-NoAVX) tail -n 1 NATIVE-SDK-LOCK-OPTIMIZED-v4-windows-no-avx.txt | sha256sum -c - ;;
+            Linux-x64) tail -n 1 NATIVE-SDK-LOCK-OPTIMIZED-v4-linux-no-avx.txt | sha256sum -c - ;;
+          esac
+      - name: Export and validate
+        env:
+          TARGET_NAME: ${{ matrix.target }}
+          PRESET: ${{ matrix.preset }}
+          BITS: ${{ matrix.bits }}
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/release /tmp/package
+          sed -i 's/version\/name="[^"]*"/version\/name="4.0.0"/g; s/version\/code=[0-9]*/version\/code=80/g' export_presets.cfg
+          "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
+          if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script' /tmp/import.log; then exit 1; fi
+          if [[ "$BITS" != 0 ]]; then
+            apk="/tmp/release/Phoria-4.0.0-$TARGET_NAME.apk"
+            "$GODOT_BIN" --headless --path . --export-release "$PRESET" "$apk"
+            python3 tools/finalize_local_apks.py --sdk "$ANDROID_HOME" --keystore "$OPTI_KEYSTORE" "$apk"
+            python3 tools/verify_optiphoria.py "$BITS" "$apk"
+          elif [[ "$TARGET_NAME" == Linux* ]]; then
+            "$GODOT_BIN" --headless --path . --export-release "$PRESET" /tmp/package/Phoria.x86_64
+            cp bin/linux/*.so /tmp/package/
+            chmod +x /tmp/package/Phoria.x86_64
+            /tmp/package/Phoria.x86_64 --headless --audio-driver Dummy --quit-after 180
+            tar -czf "/tmp/release/Phoria-4.0.0-$TARGET_NAME.tar.gz" -C /tmp/package .
+          else
+            "$GODOT_BIN" --headless --path . --export-release "$PRESET" /tmp/package/Phoria.exe
+            cp bin/windows/*.dll /tmp/package/
+            (cd /tmp/package && zip -qr "/tmp/release/Phoria-4.0.0-$TARGET_NAME.zip" .)
+          fi
+      - name: Verify packaged runtime matches installed binary
+        env:
+          TARGET_NAME: ${{ matrix.target }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, zipfile, tarfile, os
+          t=os.environ['TARGET_NAME']; root=pathlib.Path('/tmp/release')
+          p=next(root.iterdir())
+          src=pathlib.Path('bin/libdelirium_room.so' if t.startswith('ARM') else 'bin/linux/libdelirium_room.so' if t.startswith('Linux') else 'bin/windows/delirium_physics.dll')
+          expected=hashlib.sha256(src.read_bytes()).digest()
+          if t.startswith('Linux'):
+              with tarfile.open(p) as z: data=[z.extractfile(m).read() for m in z.getmembers() if m.isfile() and pathlib.Path(m.name).name==src.name]
+          else:
+              with zipfile.ZipFile(p) as z: data=[z.read(n) for n in z.namelist() if pathlib.Path(n).name==src.name]
+          assert data and all(hashlib.sha256(d).digest()==expected for d in data), 'Packaged runtime mismatch'
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phoria-optimized-${{ matrix.target }}
+          path: /tmp/release/
+          if-no-files-found: error
