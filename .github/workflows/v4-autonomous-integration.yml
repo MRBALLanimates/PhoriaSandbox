@@ -1,4 +1,4 @@
-name: V4 autonomous Godot integration (standard Fred)
+name: V4 autonomous integration (clean network menus)
 on:
   push:
     branches: [main]
