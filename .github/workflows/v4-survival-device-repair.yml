@@ -1,0 +1,210 @@
+name: V4 survival iOS and compatible Linux repair
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/v4-survival-device-repair.yml']
+permissions:
+  contents: read
+env:
+  GODOT_VERSION: 4.7.2-stable
+  NATIVE_SHA: 7e764e40940d00394d49716b4b91bb06fbc207cc
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 100
+    permissions:
+      contents: write
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v4-iOS
+          lfs: true
+      - uses: actions/checkout@v4
+        with:
+          repository: lucsss86/Open-Delirium-PlusPlus
+          ref: ${{ env.NATIVE_SHA }}
+          path: native-source
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Compile only iOS SDK
+        working-directory: native-source
+        run: |
+          cargo rustc --locked --release -p delirium-sdk --features hybrid --target aarch64-apple-ios --lib --crate-type staticlib
+          lipo target/aarch64-apple-ios/release/libdelirium_physics.a -verify_arch arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v4-ios-arm64-sdk-verified
+          path: native-source/target/aarch64-apple-ios/release/libdelirium_physics.a
+      - name: Install exact device SDK and compile static bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sdk="$PWD/native-source/target/aarch64-apple-ios/release/libdelirium_physics.a"
+          lipo "$sdk" -verify_arch arm64
+          # iOS has no libdelirium_room.so; bind supported optional symbols from the linked archive.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("bridge/bridge.c");s=p.read_text()
+          s=s.replace('#else\n  void* lib=dlopen("libdelirium_room.so",2);','#elif defined(__APPLE__)\n  void* lib=dlopen((const char*)0,2);\n#else\n  void* lib=dlopen("libdelirium_room.so",2);')
+          s=s.replace('#else\n void* lib=dlopen("libdelirium_room.so",2);','#elif defined(__APPLE__)\n void* lib=dlopen((const char*)0,2);\n#else\n void* lib=dlopen("libdelirium_room.so",2);')
+          p.write_text(s)
+          p=Path("scripts/delirium_awareness.gd");s=p.read_text()
+          old='\t\tif entry.has("actor") and (id<0 or _interaction_pair(id,int(entry.actor))):continue'
+          new=old+'\n\t\tif entry.has("actor") and int(host.agents.get(id,{}).get("team",0))>0 and int(host.agents.get(id,{}).get("team",0))!=int(host.agents.get(int(entry.actor),{}).get("team",0)):continue'
+          assert old in s
+          if new not in s:p.write_text(s.replace(old,new))
+          PY
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O2 -fno-stack-protector -fvisibility=hidden -c bridge/bridge.c -o /tmp/bridge.o
+          mkdir -p bin/ios
+          xcrun libtool -static -o /tmp/libdelirium_studio.a /tmp/bridge.o "$sdk"
+          rm -rf bin/ios/DeliriumStudio.xcframework
+          xcodebuild -create-xcframework -library /tmp/libdelirium_studio.a -output bin/ios/DeliriumStudio.xcframework
+          cp /tmp/libdelirium_studio.a bin/ios/libdelirium_studio.a
+          lipo bin/ios/libdelirium_studio.a -verify_arch arm64
+          nm -gU bin/ios/libdelirium_studio.a | grep ' _delirium_studio_init$'
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("bin/delirium_studio.gdextension");s=p.read_text()
+          if 'ios.arm64' not in s:p.write_text(s.replace('[libraries]','[libraries]\nios.arm64 = "res://bin/ios/DeliriumStudio.xcframework"'))
+          p=Path("export_presets.cfg");s=p.read_text().replace('application/app_store_team_id=""','application/app_store_team_id="0000000000"')
+          p.write_text(s)
+          PY
+          printf '%s\n' "$NATIVE_SHA" > NATIVE-SDK-SURVIVAL-SOURCE.txt
+          shasum -a 256 bin/ios/libdelirium_studio.a bin/ios/DeliriumStudio.xcframework/ios-arm64/libdelirium_studio.a > NATIVE-SDK-SURVIVAL-SHA256.txt
+          shasum -a 256 -c NATIVE-SDK-SURVIVAL-SHA256.txt
+          rm -rf native-source
+      - name: Install Godot and device template
+        run: |
+          set -euo pipefail
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_macos.universal.zip" -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_export_templates.tpz" -o /tmp/templates.zip
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/4.7.2.stable"
+          unzip -jo /tmp/templates.zip 'templates/ios.zip' -d "$HOME/Library/Application Support/Godot/export_templates/4.7.2.stable"
+      - name: Export and build unsigned device app
+        run: |
+          set -euo pipefail
+          GODOT=/tmp/godot/Godot.app/Contents/MacOS/Godot
+          mkdir -p /tmp/ios-export
+          "$GODOT" --headless --editor --path . --import --quit
+          "$GODOT" --headless --path . --export-release iOS /tmp/ios-export/Phoria.ipa
+          project=$(find /tmp/ios-export -name '*.xcodeproj' -type d | head -1)
+          test -n "$project"
+          scheme=$(xcodebuild -list -json -project "$project" | python3 -c 'import json,sys; p=json.load(sys.stdin)["project"]; print((p.get("schemes") or p["targets"])[0])')
+          xcodebuild -project "$project" -scheme "$scheme" -configuration Release -sdk iphoneos -arch arm64 -derivedDataPath /tmp/phoria-build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" OTHER_LDFLAGS="$(printf '%s' '$(inherited)') -force_load $GITHUB_WORKSPACE/bin/ios/libdelirium_studio.a -framework Security -framework SystemConfiguration" build
+          app=$(find /tmp/phoria-build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -1)
+          test -n "$app"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")
+          lipo "$app/$exe" -verify_arch arm64
+          nm "$app/$exe" | grep ' _delirium_studio_init$'
+          mkdir -p /tmp/package/Payload
+          ditto "$app" /tmp/package/Payload/Phoria.app
+          (cd /tmp/package && zip -qry "$RUNNER_TEMP/Phoria-survival-iOS-unsigned.ipa" Payload)
+      - name: Commit verified device SDK and bridge
+        run: |
+          set -euo pipefail
+          printf '\nOwner-authorized V4 survival SDK and device bridge from %s; see NATIVE-SDK-SURVIVAL-SHA256.txt. Other binaries remain frozen.\n' "$NATIVE_SHA" >> AGENTS.md
+          git lfs track 'bin/ios/**/*.a' 'bin/ios/*.a'
+          git add .gitattributes
+          git add -f bin/ios bin/delirium_studio.gdextension bridge/bridge.c scripts/delirium_awareness.gd NATIVE-SDK-SURVIVAL-*.txt AGENTS.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Install verified V4 survival iOS ARM64 SDK and bridge"
+          git push origin HEAD:v4-iOS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phoria-survival-iOS-unsigned
+          path: ${{ runner.temp }}/Phoria-survival-iOS-unsigned.ipa
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v4-Linux
+          lfs: true
+      - uses: actions/checkout@v4
+        with:
+          repository: lucsss86/Open-Delirium-PlusPlus
+          ref: ${{ env.NATIVE_SHA }}
+          path: native-source
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build compatible Linux SDK and bridge
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld binutils
+          cd native-source
+          RUSTFLAGS="-C target-cpu=x86-64" cargo build --locked --release -p delirium-sdk --features hybrid
+          python3 SDK/build-kit/ports/native093/test_native.py target/release/libdelirium_physics.so
+          cd ..
+          cp native-source/target/release/libdelirium_physics.so bin/linux/libdelirium_room.so
+          bash bridge/build_linux.sh
+          ldd -r bin/linux/libdelirium_room.so | tee /tmp/ldd.log
+          if grep -E 'not found|undefined symbol' /tmp/ldd.log; then exit 1; fi
+          python3 - <<'PY'
+          import subprocess as sp
+          def syms(p,flag):return {l.split()[-1].split('@')[0] for l in sp.check_output(['nm','-D',flag,p],text=True).splitlines() if l.split() and l.split()[-1].startswith('nm_')}
+          have=syms('bin/linux/libdelirium_room.so','--defined-only')
+          need=syms('bin/linux/libdelirium_studio.so','--undefined-only')
+          assert need and not need-have,sorted(need-have)
+          PY
+          printf '%s\n' "$NATIVE_SHA" > NATIVE-SDK-SURVIVAL-SOURCE.txt
+          sha256sum bin/linux/libdelirium_room.so bin/linux/libdelirium_studio.so > NATIVE-SDK-SURVIVAL-SHA256.txt
+          sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
+          rm -rf native-source
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v4-linux-compatible-sdk-bridge
+          path: |
+            bin/linux/libdelirium_room.so
+            bin/linux/libdelirium_studio.so
+      - name: Install Godot and templates
+        run: |
+          set -euo pipefail
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/editor.zip
+          unzip -qo /tmp/editor.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot*
+          echo "GODOT_BIN=$(find /tmp/godot -type f -name 'Godot*' | head -1)" >> "$GITHUB_ENV"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_export_templates.tpz" -o /tmp/templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          unzip -jo /tmp/templates.tpz 'templates/linux_release.x86_64' -d "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+      - name: Export and smoke-test compatible Linux package
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/package
+          "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
+          if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script|Failed to load dynamic library' /tmp/import.log; then exit 1; fi
+          "$GODOT_BIN" --headless --path . --export-release "Linux x86_64" /tmp/package/Phoria.x86_64
+          cp bin/linux/*.so /tmp/package/
+          chmod +x /tmp/package/Phoria.x86_64
+          /tmp/package/Phoria.x86_64 --headless --audio-driver Dummy --quit-after 180 2>&1 | tee /tmp/smoke.log
+          if grep -E 'SCRIPT ERROR:|Failed to load dynamic library' /tmp/smoke.log; then exit 1; fi
+          cmp bin/linux/libdelirium_room.so /tmp/package/libdelirium_room.so
+          cmp bin/linux/libdelirium_studio.so /tmp/package/libdelirium_studio.so
+          tar -czf "$RUNNER_TEMP/Phoria-survival-Linux-compatible.tar.gz" -C /tmp/package .
+      - name: Install verified Linux pair into branch
+        run: |
+          set -euo pipefail
+          printf '\nOwner-authorized compatible Linux survival build from %s (Ubuntu 22.04).\n' "$NATIVE_SHA" >> AGENTS.md
+          git add -f bin/linux/libdelirium_room.so bin/linux/libdelirium_studio.so NATIVE-SDK-SURVIVAL-*.txt AGENTS.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Install glibc-compatible verified V4 survival SDK and bridge"
+          git push origin HEAD:v4-Linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phoria-survival-Linux-compatible
+          path: ${{ runner.temp }}/Phoria-survival-Linux-compatible.tar.gz
+          if-no-files-found: error
