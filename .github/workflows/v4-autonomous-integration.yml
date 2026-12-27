@@ -157,3 +157,52 @@ jobs:
       - name: Locate legacy settings and activation paths
         run: |
           git grep -inE 'additional.reaction|network.brace|morpheme|network_enable|native_hazard|reaction_flags|modern.fred|collider_hull|collider_transform|collider_reset' -- '*.gd' '*.tscn' '*.cfg' '*.json' || true
+  install-verified-bridges:
+    needs: [stage, windows, android]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [v4-ARM64, v4-ARM32, v4-NoAVX, v4-Linux]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          lfs: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/v4-artifacts
+      - name: Install only matching runtime and bridge pairs
+        shell: bash
+        run: |
+          set -euo pipefail
+          B="${{ matrix.branch }}"
+          A=/tmp/v4-artifacts
+          mkdir -p bin/linux
+          for f in libdelirium_room.so libdelirium_studio.so; do
+            p=$(find "$A/v4-godot-smoke-$B" -type f -name "$f" -print -quit)
+            test -n "$p"
+            cp "$p" "bin/linux/$f"
+            git add -f "bin/linux/$f"
+          done
+          if [[ "$B" == v4-ARM64 || "$B" == v4-NoAVX ]]; then
+            for f in delirium_physics.dll delirium_studio.dll; do
+              cp "$A/v4-windows-bridge-$B/$f" "bin/windows/$f"
+              git add -f "bin/windows/$f"
+            done
+          fi
+          if [[ "$B" == v4-ARM64 || "$B" == v4-ARM32 ]]; then
+            D=bin
+            if [[ "$B" == v4-ARM32 ]]; then D=bin/arm32; fi
+            for f in libdelirium_room.so libdelirium_studio.so; do
+              cp "$A/v4-android-bridge-$B/$f" "$D/$f"
+              git add -f "$D/$f"
+            done
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Integrate verified autonomous V4 runtime and matching bridges"
+          git push origin "HEAD:$B"
