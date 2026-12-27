@@ -1,0 +1,70 @@
+name: V4 autonomous Godot integration
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/v4-autonomous-integration.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [v4-ARM64, v4-ARM32, v4-NoAVX, v4-Linux]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          lfs: true
+      - uses: actions/checkout@v4
+        with:
+          repository: lucsss86/Open-Delirium-PlusPlus
+          ref: 9bd3d02ec2dc19651f11b17d1b256c580a5cfe3a
+          path: native-v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu,aarch64-linux-android,armv7-linux-androideabi
+      - name: Build Linux runtime and bridge
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld binutils
+          cd native-v4
+          RUSTFLAGS="-C target-cpu=x86-64" cargo build --locked --release -p delirium-sdk --features hybrid
+          cd ..
+          mkdir -p bin/linux
+          cp native-v4/target/release/libdelirium_physics.so bin/linux/libdelirium_room.so
+          bash bridge/build_linux.sh
+      - name: Verify Linux ABI
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          def syms(path, flag):
+              return {l.split()[-1].split('@')[0] for l in subprocess.check_output(['nm','-D',flag,path],text=True).splitlines() if l.split() and l.split()[-1].startswith('nm_')}
+          need=syms('bin/linux/libdelirium_studio.so','--undefined-only')
+          have=syms('bin/linux/libdelirium_room.so','--defined-only')
+          assert need and have
+          assert not need-have, sorted(need-have)
+          print('Linux ABI verified:',len(need),'symbols')
+          PY
+      - name: Godot import and smoke test
+        run: |
+          curl -fL --retry 3 https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          GODOT=$(find /tmp/godot -type f -name 'Godot*' | head -1)
+          chmod +x "$GODOT"
+          rm -rf native-v4
+          "$GODOT" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
+          if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script|Failed to load dynamic library' /tmp/import.log; then exit 1; fi
+          "$GODOT" --headless --path . --audio-driver Dummy --quit-after 180 2>&1 | tee /tmp/smoke.log
+          if grep -E 'SCRIPT ERROR:|Failed to load dynamic library' /tmp/smoke.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v4-godot-smoke-${{ matrix.branch }}
+          path: |
+            bin/linux/libdelirium_room.so
+            bin/linux/libdelirium_studio.so
+            /tmp/import.log
+            /tmp/smoke.log
+          if-no-files-found: error
