@@ -20,11 +20,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for id in "$SDK_RUN" 52189913475 52189913414; do
+          for id in 52189913475 52189913414; do
             gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$id" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha'
             while [[ "$(gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$id" --jq .status)" != completed ]]; do sleep 30; done
             gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$id" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha and .conclusion=="success"'
           done
+          gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha'
+          gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN/jobs" | jq -e '[.jobs[]|select(.name!="ios")]|length==5 and all(.[];.conclusion=="success")'
   install:
     needs: gate
     runs-on: ubuntu-24.04
@@ -260,6 +262,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          while [[ "$(gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN" --jq .status)" != completed ]]; do sleep 30; done
+          gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN/jobs" | jq -e 'any(.jobs[];.name=="ios" and .conclusion=="success")'
           gh run download "$SDK_RUN" -R lucsss86/Open-Delirium-PlusPlus -n v4-ios-arm64 -D /tmp/native-sdk
           sdk=/tmp/native-sdk/libdelirium_physics.a
           lipo -verify_arch arm64 "$sdk"
