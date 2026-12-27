@@ -120,13 +120,17 @@ jobs:
           python3 - <<'PY'
           import hashlib, pathlib, zipfile, tarfile, os
           t=os.environ['TARGET_NAME']; root=pathlib.Path('/tmp/release')
-          p=next(root.iterdir())
+          p=root / 'Phoria-4.0.0-ARM64.apk'
+          assert p.is_file(), p
           src=pathlib.Path('bin/libdelirium_room.so' if t.startswith('ARM') else 'bin/linux/libdelirium_room.so' if t.startswith('Linux') else 'bin/windows/delirium_physics.dll')
           expected=hashlib.sha256(src.read_bytes()).digest()
           if t.startswith('Linux'):
               with tarfile.open(p) as z: data=[z.extractfile(m).read() for m in z.getmembers() if m.isfile() and pathlib.Path(m.name).name==src.name]
           else:
-              with zipfile.ZipFile(p) as z: data=[z.read(n) for n in z.namelist() if pathlib.Path(n).name==src.name]
+              with zipfile.ZipFile(p) as z:
+                  target='lib/arm64-v8a/libdelirium_room.so'
+                  assert z.namelist().count(target)==1
+                  data=[z.read(target)]
           assert data and all(hashlib.sha256(d).digest()==expected for d in data), 'Packaged runtime mismatch'
           assert expected.hex() == 'e89537628e3c66b83661ec88622e8120b35d879ba609517d1b53deb3e8a44fec'
           PY
