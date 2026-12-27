@@ -1,4 +1,4 @@
-name: V4 autonomous Godot integration
+name: V4 autonomous Godot integration (standard Fred)
 on:
   push:
     branches: [main]
