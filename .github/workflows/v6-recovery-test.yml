@@ -31,7 +31,7 @@ jobs:
           set -euxo pipefail
           test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
           git fetch --depth=1 origin v4-social-survival-source
-          git show f42761805673af8b4f920c981ff69445f99b9bd3:scripts/animated_motion.gd > scripts/animated_motion.gd
+          git show 03ad17e5a6281a48f6cba094ddb8d065fa3bba90:scripts/animated_motion.gd > scripts/animated_motion.gd
           sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
           "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
           if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script' /tmp/import.log; then exit 1; fi
