@@ -10,7 +10,7 @@ env:
   GODOT_VERSION: 4.7.2-stable
   NATIVE_SHA: 09dfc08d06be1809d6e14b708103448846c16810
   SDK_RUN: '52196002439'
-  PHORIA_SOURCE: 5799bb9a699c0399d948988fb94b9ca7260e4c5c
+  PHORIA_SOURCE: 4c583c7104add74b5c845c7abbcdbc0b85d77ebd
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -49,7 +49,7 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
-          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "a3fc9ca5602e186dbf2ed63d128991971c267598"
+          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "a2c03436697cbdbb47b68daab24f3ff32e529909"
           sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
           "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
           if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script' /tmp/import.log; then exit 1; fi
@@ -124,7 +124,7 @@ jobs:
       - name: Verify installed runtime lock
         run: |
           test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
-          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "a3fc9ca5602e186dbf2ed63d128991971c267598"
+          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "a2c03436697cbdbb47b68daab24f3ff32e529909"
           sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
       - name: Export and validate
         env:
