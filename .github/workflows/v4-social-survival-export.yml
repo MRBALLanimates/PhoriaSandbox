@@ -10,7 +10,7 @@ env:
   GODOT_VERSION: 4.7.2-stable
   NATIVE_SHA: 09dfc08d06be1809d6e14b708103448846c16810
   SDK_RUN: '52196002439'
-  PHORIA_SOURCE: 5952e4a9e09f270dea9de9e59b5f570745db1db3
+  PHORIA_SOURCE: 5799bb9a699c0399d948988fb94b9ca7260e4c5c
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -28,95 +28,8 @@ jobs:
           done
           gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha'
           gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN/jobs" | jq -e '[.jobs[]|select(.name!="ios")]|length==5 and all(.[];.conclusion=="success")'
-  install:
-    needs: gate
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        branch: [v4-ARM64, v4-ARM32, v4-NoAVX, v4-Linux]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.branch }}
-          lfs: true
-      - name: Install pinned Phoria survival source
-        run: |
-          set -euo pipefail
-          git fetch --depth=1 origin v4-social-survival-source
-          test "$(git rev-parse FETCH_HEAD)" = "$PHORIA_SOURCE"
-          for p in scripts/studio.gd scripts/delirium_awareness.gd scripts/animated_motion.gd bridge/bridge.c; do
-            git show "$PHORIA_SOURCE:$p" > "$p"
-          done
-      - name: Tools
-        run: sudo apt-get update -qq && sudo apt-get install -y clang lld binutils
-      - run: |
-          if [[ "${{ matrix.branch }}" == v4-ARM32 ]]; then export TARGET=armv7-linux-androideabi CLANG=armv7a-linux-androideabi26-clang; else export TARGET=aarch64-linux-android CLANG=aarch64-linux-android26-clang; fi
-          bash tools/setup_feature_android.sh
-        if: matrix.branch == 'v4-ARM64' || matrix.branch == 'v4-ARM32'
-      - name: Install exact SDK, build matching bridges, verify symbols
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ matrix.branch }}
-        run: |
-          set -euo pipefail
-          download() {
-            mkdir -p "/tmp/sdk/$1"
-            gh run download "$SDK_RUN" -R lucsss86/Open-Delirium-PlusPlus -n "$1" -D "/tmp/sdk/$1"
-          }
-          verify_elf() {
-            python3 - "$1" "$2" <<'PY'
-          import subprocess as sp,sys
-          def syms(p,flag):return {l.split()[-1].split('@')[0] for l in sp.check_output(['nm','-D',flag,p],text=True).splitlines() if l.split() and l.split()[-1].startswith('nm_')}
-          have=syms(sys.argv[1],'--defined-only');need=syms(sys.argv[2],'--undefined-only')
-          assert need and not need-have, sorted(need-have)
-          PY
-          }
-          files=()
-          if [[ "$BRANCH" == v4-Linux ]]; then
-            download v4-linux-no-avx
-            cp /tmp/sdk/v4-linux-no-avx/libdelirium_physics.so bin/linux/libdelirium_room.so
-            bash bridge/build_linux.sh
-            verify_elf bin/linux/libdelirium_room.so bin/linux/libdelirium_studio.so
-            files+=(bin/linux/libdelirium_room.so bin/linux/libdelirium_studio.so)
-          fi
-          if [[ "$BRANCH" == v4-ARM64 || "$BRANCH" == v4-NoAVX ]]; then
-            variant=v4-windows-no-avx
-            if [[ "$BRANCH" == v4-ARM64 ]]; then variant=v4-windows-avx2; fi
-            download "$variant"
-            cp "/tmp/sdk/$variant/delirium_physics.dll" bin/windows/delirium_physics.dll
-            python3 bridge/build_windows.py
-            python3 - <<'PY'
-          import re,subprocess as sp
-          a=sp.check_output(['objdump','-p','bin/windows/delirium_physics.dll'],text=True)
-          b=sp.check_output(['objdump','-p','bin/windows/delirium_studio.dll'],text=True)
-          have=set(re.findall(r'\bnm_\w+',a));need=set(re.findall(r'\bnm_\w+',b))
-          assert need and not need-have,sorted(need-have)
-          PY
-            files+=(bin/windows/delirium_physics.dll bin/windows/delirium_studio.dll)
-          fi
-          if [[ "$BRANCH" == v4-ARM64 || "$BRANCH" == v4-ARM32 ]]; then
-            D=bin; variant=v4-android-arm64; clang=aarch64-linux-android26-clang
-            if [[ "$BRANCH" == v4-ARM32 ]]; then D=bin/arm32; variant=v4-android-arm32; clang=armv7a-linux-androideabi26-clang; fi
-            download "$variant"
-            cp "/tmp/sdk/$variant/libdelirium_physics.so" "$D/libdelirium_room.so"
-            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/$clang" -fPIC -O2 -fno-stack-protector -fvisibility=hidden -ffreestanding -shared -nostdlib -Wl,-soname,libdelirium_studio.so -Wl,-z,max-page-size=16384 -Wl,--no-as-needed -Wl,--allow-shlib-undefined -L"$D" -o "$D/libdelirium_studio.so" bridge/bridge.c -l:libdelirium_room.so
-            verify_elf "$D/libdelirium_room.so" "$D/libdelirium_studio.so"
-            files+=("$D/libdelirium_room.so" "$D/libdelirium_studio.so")
-          fi
-          printf '%s\n' "$NATIVE_SHA" > NATIVE-SDK-SURVIVAL-SOURCE.txt
-          sha256sum "${files[@]}" > NATIVE-SDK-SURVIVAL-SHA256.txt
-          sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
-          printf '\nOwner explicitly authorized the social grip, Weak Brace, physical get-up SDK and matching bridges from %s; see NATIVE-SDK-SURVIVAL-SHA256.txt. Other binaries remain frozen.\n' "$NATIVE_SHA" >> AGENTS.md
-          git add -f "${files[@]}" NATIVE-SDK-SURVIVAL-*.txt scripts/studio.gd scripts/delirium_awareness.gd scripts/animated_motion.gd bridge/bridge.c AGENTS.md
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Install verified V4 social survival SDK, physical get-up and bridges"
-          git push origin "HEAD:$BRANCH"
   validate-game:
-    needs: install
+    needs: gate
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -136,6 +49,7 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
+          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "a3fc9ca5602e186dbf2ed63d128991971c267598"
           sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
           "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
           if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script' /tmp/import.log; then exit 1; fi
@@ -210,6 +124,7 @@ jobs:
       - name: Verify installed runtime lock
         run: |
           test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
+          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "a3fc9ca5602e186dbf2ed63d128991971c267598"
           sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
       - name: Export and validate
         env:
