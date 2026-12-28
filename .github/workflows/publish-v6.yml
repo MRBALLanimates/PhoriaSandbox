@@ -1,0 +1,72 @@
+name: Publish Phoria V6.0
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v6.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download and package verified exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets work
+          for platform in ARM64 ARM32 Windows-AVX Windows-NoAVX Linux-x64; do
+            gh run download 52197815880 --repo "$GITHUB_REPOSITORY" --name "Phoria-social-survival-$platform" --dir "work/$platform"
+            if [[ "$platform" == ARM* ]]; then
+              mapfile -d '' apks < <(find "work/$platform" -type f -name '*.apk' -print0)
+              [[ ${#apks[@]} == 1 ]]
+              unzip -tq "${apks[0]}"
+              unzip -Z1 "${apks[0]}" | grep -x AndroidManifest.xml
+              cp "${apks[0]}" "assets/PhoriaSandbox-V6.0-Android-$platform.apk"
+            else
+              mapfile -d '' archives < <(find "work/$platform" -type f -name '*.zip' -print0)
+              if [[ ${#archives[@]} == 1 ]]; then
+                cp "${archives[0]}" "assets/PhoriaSandbox-V6.0-$platform.zip"
+              else
+                (cd "work/$platform" && zip -qr "../../assets/PhoriaSandbox-V6.0-$platform.zip" .)
+              fi
+              unzip -tq "assets/PhoriaSandbox-V6.0-$platform.zip"
+            fi
+          done
+          test "$(find assets -type f | wc -l)" -eq 5
+      - name: Publish verified assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          Hey guys!! This update is a BIG one.
+
+          I've been reworking the entire behavioral network, not just adding reactions, but improving how Fred reacts to his surroundings and combines behaviors dynamically!
+
+          ## Adaptive Survival Network
+          Improved predictive hazard detection, physical grabbing, falling and recovery transitions, swing-responsive leg pedaling and protective curling during severe falls. CatchFall can rearm when Fred is launched airborne again. Hanging characters can adapt their available limbs to dangerous situations.
+
+          ## Fred can grab other Freds now!!
+          Physical social gripping is now possible between neutrals or teammates when contact is viable. Enemies are excluded so the new system doesn't unnecessarily interfere with fighter combat. Grips rely on physical contact rather than magnetic attachment, and can release when the target disappears or becomes ineligible.
+
+          ## Weak Brace rework
+          Fred now actively uses both arms to protect himself against approaching hazards. Imagine a moving box, a falling prop or another eligible Fred coming toward him! The network can engage protective arm muscles and fade the reaction when the threat disappears. These are procedural reactions, not canned animations.
+
+          ## Physical get-up
+          Recovery uses physical joint motors and bounded pelvis rotational assistance, with collisions preserved. Once a viable standing position is reached, native balance takes over instead of holding a static final animation pose. Recovery and combat regression tests passed.
+
+          ## Open Delirium++ is getting better too!!
+          These improvements are part of the native SDK, not just Godot scripts. The underlying technology now supports better social gripping, protective reactions and coordination between behaviors. Previous hazard and headlook optimizations remain, and relationship checks are cached. The three-Fred native benchmark showed around 2.3% additional processing cost; mobile FPS still needs testing. Self-collisions remain enabled.
+
+          ## What this means for Phoria
+          I want characters to combine reactions naturally depending on momentum, available limbs, surroundings and physical state. This is a huge step toward that goal, and improvements to Open Delirium++ can benefit future projects too!
+
+          Have fun experimenting with the new network guys!! :D
+
+          Five verified builds: Android ARM64 and ARM32 (direct APKs), Windows AVX and NoAVX, and Linux. iOS is not included in this release.
+          EOF
+          gh release create v6.0 assets/* --repo "$GITHUB_REPOSITORY" --target 7ef77558e6092001b3947f6f244911229fdbc72b --title 'Phoria:Sandbox V6.0 - Huge rework to the entire network!!' --notes-file notes.md --draft
+          gh release edit v6.0 --repo "$GITHUB_REPOSITORY" --draft=false --latest
