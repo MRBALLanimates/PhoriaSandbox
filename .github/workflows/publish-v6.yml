@@ -46,6 +46,19 @@ jobs:
 
           I've been reworking the entire behavioral network, not just adding reactions, but improving how Fred reacts to his surroundings and combines behaviors dynamically!
 
+          ## The entire V4 Autonomous Behavioral Network
+          This isn't just the last survival update!! V6.0 brings together the work on the V4 network from the beginning. The idea is to move away from isolated reactions and let native behaviors cooperate according to the physical situation.
+
+          The network builds on native weighted behavior layers, state classification, behavior locks and muscle ownership. Balance, airborne reactions, falling and recovery can be coordinated with environmental awareness and protective reactions. The existing procedural behavior implementations remain the foundation rather than replacing everything with animations.
+
+          Windmill is restricted to airborne situations, Yield is separated from ordinary grabbing, and hazard awareness can drive HeadLook and protective arm reactions. The network can release protective activation when danger disappears. Character relationships help prevent inappropriate reactions during combat.
+
+          Imagine Fred losing balance, trying to recover, getting thrown into the air again, reaching toward a nearby ledge and then protecting himself if he cannot catch it. These are the kinds of connected physical situations we're working toward, rather than one animation for every possible event.
+
+          Earlier native optimization benchmarks measured hazard processing around 36% faster and HeadLook around 19% faster. These are individual processing benchmarks, not overall FPS improvements. The latest social survival changes retain those optimizations.
+
+          The network editor and native behavior weights are part of the foundation for this development. A fully general custom graph evaluator and arbitrary authored transitions are still longer-term goals, not claims of this release.
+
           ## Adaptive Survival Network
           Improved predictive hazard detection, physical grabbing, falling and recovery transitions, swing-responsive leg pedaling and protective curling during severe falls. CatchFall can rearm when Fred is launched airborne again. Hanging characters can adapt their available limbs to dangerous situations.
 
@@ -68,5 +81,10 @@ jobs:
 
           Five verified builds: Android ARM64 and ARM32 (direct APKs), Windows AVX and NoAVX, and Linux. iOS is not included in this release.
           EOF
-          gh release create v6.0 assets/* --repo "$GITHUB_REPOSITORY" --target 7ef77558e6092001b3947f6f244911229fdbc72b --title 'Phoria:Sandbox V6.0 - Huge rework to the entire network!!' --notes-file notes.md --draft
+          if gh release view v6.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit v6.0 --repo "$GITHUB_REPOSITORY" --notes-file notes.md --title 'Phoria:Sandbox V6.0 - Huge rework to the entire network!!'
+            gh release upload v6.0 assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v6.0 assets/* --repo "$GITHUB_REPOSITORY" --target 7ef77558e6092001b3947f6f244911229fdbc72b --title 'Phoria:Sandbox V6.0 - Huge rework to the entire network!!' --notes-file notes.md --draft
+          fi
           gh release edit v6.0 --repo "$GITHUB_REPOSITORY" --draft=false --latest
