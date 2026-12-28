@@ -11,7 +11,7 @@ env:
   GODOT_VERSION: 4.7.2-stable
   NATIVE_SHA: bb0ed737b125016fe7a2d7cfc5cde4dfe9df8822
   SDK_RUN: '52206492558'
-  PHORIA_SOURCE: 2dddb2fb8cd8b46c377598bdc4b2372524ae6bd4
+  PHORIA_SOURCE: b9f5c30e60edb84bb5d0f2d76d2cd8d0cd6ba80a
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -28,8 +28,8 @@ jobs:
             gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$id" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha and .conclusion=="success"'
           done
           gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha'
-          while [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52207311681" --jq .status)" != completed ]]; do sleep 15; done
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52207311681" | jq -e '.conclusion=="success" and .head_sha=="8963566126d973ad40837a6d5acdd4b3395521b3"'
+          while [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52207525133" --jq .status)" != completed ]]; do sleep 15; done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52207525133" | jq -e '.conclusion=="success" and .head_sha=="8306bff6dc431f84dec3c8b8125c2fdb89bff9f0"'
           gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN/jobs" | jq -e '[.jobs[]|select(.name!="ios")]|length==5 and all(.[];.conclusion=="success")'
   install:
     needs: gate
@@ -139,7 +139,7 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
-          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "08006633ec4aaa29bfa964559fa536c809c9f608"
+          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "e811b9c96550cded93063fee65971eff4f2b6a0b"
           sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
           "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
           if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script' /tmp/import.log; then exit 1; fi
@@ -214,7 +214,7 @@ jobs:
       - name: Verify installed runtime lock
         run: |
           test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
-          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "08006633ec4aaa29bfa964559fa536c809c9f608"
+          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "e811b9c96550cded93063fee65971eff4f2b6a0b"
           sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
       - name: Export and validate
         env:
