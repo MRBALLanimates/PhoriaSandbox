@@ -1,0 +1,46 @@
+name: V6 recovery correction test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/v6-recovery-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  GODOT_VERSION: 4.7.2-stable
+  NATIVE_SHA: 09dfc08d06be1809d6e14b708103448846c16810
+jobs:
+  validate-game:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v4-Linux
+          lfs: true
+      - name: Get Godot editor
+        run: |
+          set -euxo pipefail
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/editor.zip
+          unzip -qo /tmp/editor.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot*
+          echo "GODOT_BIN=$(find /tmp/godot -type f -name 'Godot*' | head -1)" >> "$GITHUB_ENV"
+      - name: Import and validate live physics
+        run: |
+          set -euxo pipefail
+          test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
+          git fetch --depth=1 origin v4-social-survival-source
+          git show 7174ad76e672f82e4ae4dfa66545154db618eb4f:scripts/animated_motion.gd > scripts/animated_motion.gd
+          sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
+          "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
+          if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script' /tmp/import.log; then exit 1; fi
+          timeout 150 "$GODOT_BIN" --headless --audio-driver Dummy --path . res://tests/recovery_combat_regression.tscn 2>&1 | tee /tmp/social-getup.log
+          grep -F "RESULT 0 failures" /tmp/social-getup.log
+          timeout 60 "$GODOT_BIN" --headless --audio-driver Dummy --path . res://tests/network_brace_gate_regression.tscn 2>&1 | tee /tmp/social-brace.log
+          grep -F "RESULT 0 failures" /tmp/social-brace.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: social-survival-game-regressions
+          path: /tmp/social-*.log
