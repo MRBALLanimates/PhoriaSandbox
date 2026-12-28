@@ -1,0 +1,326 @@
+name: V6.0 physical recovery and sustained brace replacement
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/v6-hotfix-export.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  GODOT_VERSION: 4.7.2-stable
+  NATIVE_SHA: bb0ed737b125016fe7a2d7cfc5cde4dfe9df8822
+  SDK_RUN: '52206492558'
+  PHORIA_SOURCE: 03ad17e5a6281a48f6cba094ddb8d065fa3bba90
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Wait for exact-source SDKs and native regression checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 52206492563 52206492562; do
+            gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$id" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha'
+            while [[ "$(gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$id" --jq .status)" != completed ]]; do sleep 30; done
+            gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$id" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha and .conclusion=="success"'
+          done
+          gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN" | jq -e --arg sha "$NATIVE_SHA" '.head_sha==$sha'
+          while [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52206819737" --jq .status)" != completed ]]; do sleep 15; done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52206819737" | jq -e '.conclusion=="success" and .head_sha=="8331450c0b61da561d5e9d2e5794db76f58d1d82"'
+          gh api "repos/lucsss86/Open-Delirium-PlusPlus/actions/runs/$SDK_RUN/jobs" | jq -e '[.jobs[]|select(.name!="ios")]|length==5 and all(.[];.conclusion=="success")'
+  install:
+    needs: gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [v4-ARM64, v4-ARM32, v4-NoAVX, v4-Linux]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          lfs: true
+      - name: Install pinned Phoria survival source
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin v4-social-survival-source
+          test "$(git rev-parse FETCH_HEAD)" = "$PHORIA_SOURCE"
+          for p in scripts/studio.gd scripts/delirium_awareness.gd scripts/animated_motion.gd bridge/bridge.c; do
+            git show "$PHORIA_SOURCE:$p" > "$p"
+          done
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y clang lld binutils
+      - run: |
+          if [[ "${{ matrix.branch }}" == v4-ARM32 ]]; then export TARGET=armv7-linux-androideabi CLANG=armv7a-linux-androideabi26-clang; else export TARGET=aarch64-linux-android CLANG=aarch64-linux-android26-clang; fi
+          bash tools/setup_feature_android.sh
+        if: matrix.branch == 'v4-ARM64' || matrix.branch == 'v4-ARM32'
+      - name: Install exact SDK, build matching bridges, verify symbols
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ matrix.branch }}
+        run: |
+          set -euo pipefail
+          download() {
+            mkdir -p "/tmp/sdk/$1"
+            gh run download "$SDK_RUN" -R lucsss86/Open-Delirium-PlusPlus -n "$1" -D "/tmp/sdk/$1"
+          }
+          verify_elf() {
+            python3 - "$1" "$2" <<'PY'
+          import subprocess as sp,sys
+          def syms(p,flag):return {l.split()[-1].split('@')[0] for l in sp.check_output(['nm','-D',flag,p],text=True).splitlines() if l.split() and l.split()[-1].startswith('nm_')}
+          have=syms(sys.argv[1],'--defined-only');need=syms(sys.argv[2],'--undefined-only')
+          assert need and not need-have, sorted(need-have)
+          PY
+          }
+          files=()
+          if [[ "$BRANCH" == v4-Linux ]]; then
+            download v4-linux-no-avx
+            cp /tmp/sdk/v4-linux-no-avx/libdelirium_physics.so bin/linux/libdelirium_room.so
+            bash bridge/build_linux.sh
+            verify_elf bin/linux/libdelirium_room.so bin/linux/libdelirium_studio.so
+            files+=(bin/linux/libdelirium_room.so bin/linux/libdelirium_studio.so)
+          fi
+          if [[ "$BRANCH" == v4-ARM64 || "$BRANCH" == v4-NoAVX ]]; then
+            variant=v4-windows-no-avx
+            if [[ "$BRANCH" == v4-ARM64 ]]; then variant=v4-windows-avx2; fi
+            download "$variant"
+            cp "/tmp/sdk/$variant/delirium_physics.dll" bin/windows/delirium_physics.dll
+            python3 bridge/build_windows.py
+            python3 - <<'PY'
+          import re,subprocess as sp
+          a=sp.check_output(['objdump','-p','bin/windows/delirium_physics.dll'],text=True)
+          b=sp.check_output(['objdump','-p','bin/windows/delirium_studio.dll'],text=True)
+          have=set(re.findall(r'\bnm_\w+',a));need=set(re.findall(r'\bnm_\w+',b))
+          assert need and not need-have,sorted(need-have)
+          PY
+            files+=(bin/windows/delirium_physics.dll bin/windows/delirium_studio.dll)
+          fi
+          if [[ "$BRANCH" == v4-ARM64 || "$BRANCH" == v4-ARM32 ]]; then
+            D=bin; variant=v4-android-arm64; clang=aarch64-linux-android26-clang
+            if [[ "$BRANCH" == v4-ARM32 ]]; then D=bin/arm32; variant=v4-android-arm32; clang=armv7a-linux-androideabi26-clang; fi
+            download "$variant"
+            cp "/tmp/sdk/$variant/libdelirium_physics.so" "$D/libdelirium_room.so"
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/$clang" -fPIC -O2 -fno-stack-protector -fvisibility=hidden -ffreestanding -shared -nostdlib -Wl,-soname,libdelirium_studio.so -Wl,-z,max-page-size=16384 -Wl,--no-as-needed -Wl,--allow-shlib-undefined -L"$D" -o "$D/libdelirium_studio.so" bridge/bridge.c -l:libdelirium_room.so
+            verify_elf "$D/libdelirium_room.so" "$D/libdelirium_studio.so"
+            files+=("$D/libdelirium_room.so" "$D/libdelirium_studio.so")
+          fi
+          printf '%s\n' "$NATIVE_SHA" > NATIVE-SDK-SURVIVAL-SOURCE.txt
+          sha256sum "${files[@]}" > NATIVE-SDK-SURVIVAL-SHA256.txt
+          sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
+          printf '\nOwner authorized the V6.0 sustained Weak Brace SDK and matching bridges from %s; see NATIVE-SDK-SURVIVAL-SHA256.txt. Other binaries remain frozen.\n' "$NATIVE_SHA" >> AGENTS.md
+          git add -f "${files[@]}" NATIVE-SDK-SURVIVAL-*.txt scripts/studio.gd scripts/delirium_awareness.gd scripts/animated_motion.gd bridge/bridge.c AGENTS.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Install verified V6.0 sustained brace SDK, physical back get-up and bridges"
+          git push origin "HEAD:$BRANCH"
+  validate-game:
+    needs: install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v4-Linux
+          lfs: true
+      - name: Get Godot editor
+        run: |
+          set -euxo pipefail
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/editor.zip
+          unzip -qo /tmp/editor.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot*
+          echo "GODOT_BIN=$(find /tmp/godot -type f -name 'Godot*' | head -1)" >> "$GITHUB_ENV"
+      - name: Import and validate live physics
+        run: |
+          set -euxo pipefail
+          test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
+          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "f1735a6a5224fcabb33f8a919d460ae5dcc54500"
+          sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
+          "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
+          if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script' /tmp/import.log; then exit 1; fi
+          timeout 150 "$GODOT_BIN" --headless --audio-driver Dummy --path . res://tests/recovery_combat_regression.tscn 2>&1 | tee /tmp/social-getup.log
+          grep -F "RESULT 0 failures" /tmp/social-getup.log
+          timeout 60 "$GODOT_BIN" --headless --audio-driver Dummy --path . res://tests/network_brace_gate_regression.tscn 2>&1 | tee /tmp/social-brace.log
+          grep -F "RESULT 0 failures" /tmp/social-brace.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: social-survival-game-regressions
+          path: /tmp/social-*.log
+  build:
+    needs: validate-game
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {branch: v4-ARM32, target: ARM32, preset: Android ARM32, bits: 32}
+          - {branch: v4-ARM64, target: ARM64, preset: Android, bits: 64}
+          - {branch: v4-ARM64, target: Windows-AVX, preset: Windows Desktop x64, bits: 0}
+          - {branch: v4-NoAVX, target: Windows-NoAVX, preset: Windows Desktop x64, bits: 0}
+          - {branch: v4-Linux, target: Linux-x64, preset: Linux x86_64, bits: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          lfs: true
+      - uses: actions/setup-java@v4
+        if: matrix.bits != 0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Godot and templates
+        run: |
+          set -euxo pipefail
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/editor.zip
+          unzip -qo /tmp/editor.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot*
+          echo "GODOT_BIN=$(find /tmp/godot -type f -name 'Godot*' | head -1)" >> "$GITHUB_ENV"
+          curl -fL --retry 3 "$base/Godot_v${GODOT_VERSION}_export_templates.tpz" -o /tmp/templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          unzip -jo /tmp/templates.tpz 'templates/android_release.apk' 'templates/windows_release_x86_64.exe' 'templates/linux_release.x86_64' -d "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+      - name: Prepare Android
+        if: matrix.bits != 0
+        env:
+          BITS: ${{ matrix.bits }}
+        run: |
+          set -euxo pipefail
+          if [[ "$BITS" == 32 ]]; then export TARGET=armv7-linux-androideabi CLANG=armv7a-linux-androideabi26-clang; else export TARGET=aarch64-linux-android CLANG=aarch64-linux-android26-clang; fi
+          bash tools/setup_feature_android.sh
+          if [[ "$BITS" == 32 ]]; then cp bin/arm32/*.so bin/; fi
+          mkdir -p "$HOME/.config/godot"
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$ANDROID_HOME" "$JAVA_HOME" > "$HOME/.config/godot/editor_settings-4.7.tres"
+      - uses: actions/cache@v4
+        if: matrix.bits != 0
+        with:
+          path: ~/.cache/optiphoria-signing
+          key: delirium-signing-${{ matrix.bits }}-v1
+      - name: Android signing
+        if: matrix.bits != 0
+        run: |
+          mkdir -p "$HOME/.cache/optiphoria-signing"
+          key="$HOME/.cache/optiphoria-signing/debug.keystore"
+          if [[ ! -s "$key" ]]; then keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Phoria"; fi
+          echo "OPTI_KEYSTORE=$key" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$key" >> "$GITHUB_ENV"
+          echo 'GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey' >> "$GITHUB_ENV"
+          echo 'GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android' >> "$GITHUB_ENV"
+      - name: Verify installed runtime lock
+        run: |
+          test "$(cat NATIVE-SDK-SURVIVAL-SOURCE.txt)" = "$NATIVE_SHA"
+          test "$(git rev-parse HEAD:scripts/animated_motion.gd)" = "f1735a6a5224fcabb33f8a919d460ae5dcc54500"
+          sha256sum -c NATIVE-SDK-SURVIVAL-SHA256.txt
+      - name: Export and validate
+        env:
+          TARGET_NAME: ${{ matrix.target }}
+          PRESET: ${{ matrix.preset }}
+          BITS: ${{ matrix.bits }}
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/release /tmp/package
+          sed -i 's/version\/name="[^"]*"/version\/name="6.0.0"/g; s/version\/code=[0-9]*/version\/code=81/g' export_presets.cfg
+          "$GODOT_BIN" --headless --editor --path . --import --quit 2>&1 | tee /tmp/import.log
+          if grep -E 'Parse Error:|SCRIPT ERROR:|Failed to load script' /tmp/import.log; then exit 1; fi
+          if [[ "$BITS" != 0 ]]; then
+            apk="/tmp/release/Phoria-6.0.0-$TARGET_NAME.apk"
+            "$GODOT_BIN" --headless --path . --export-release "$PRESET" "$apk"
+            python3 - "$apk" "$BITS" <<'PY'
+          import sys,zipfile,pathlib,os
+          apk=pathlib.Path(sys.argv[1]);tmp=apk.with_suffix(".repack")
+          abi="arm64-v8a" if sys.argv[2]=="64" else "armeabi-v7a"
+          files={f"lib/{abi}/{n}":pathlib.Path("bin",n).read_bytes() for n in ("libdelirium_room.so","libdelirium_studio.so")}
+          with zipfile.ZipFile(apk) as src,zipfile.ZipFile(tmp,"w") as dst:
+              assert all(src.namelist().count(n)==1 for n in files)
+              for entry in src.infolist():dst.writestr(entry,files.get(entry.filename,src.read(entry.filename)))
+          os.replace(tmp,apk)
+          PY
+            python3 tools/finalize_local_apks.py --sdk "$ANDROID_HOME" --keystore "$OPTI_KEYSTORE" "$apk"
+            python3 tools/verify_optiphoria.py "$BITS" "$apk"
+          elif [[ "$TARGET_NAME" == Linux* ]]; then
+            "$GODOT_BIN" --headless --path . --export-release "$PRESET" /tmp/package/Phoria.x86_64
+            cp bin/linux/*.so /tmp/package/
+            chmod +x /tmp/package/Phoria.x86_64
+            /tmp/package/Phoria.x86_64 --headless --audio-driver Dummy --quit-after 180
+            tar -czf "/tmp/release/Phoria-6.0.0-$TARGET_NAME.tar.gz" -C /tmp/package .
+          else
+            "$GODOT_BIN" --headless --path . --export-release "$PRESET" /tmp/package/Phoria.exe
+            cp bin/windows/*.dll /tmp/package/
+            (cd /tmp/package && zip -qr "/tmp/release/Phoria-6.0.0-$TARGET_NAME.zip" .)
+          fi
+      - name: Verify both packaged native binaries
+        env:
+          TARGET_NAME: ${{ matrix.target }}
+        run: |
+          python3 - <<'PY'
+          import pathlib,zipfile,tarfile,os
+          t=os.environ["TARGET_NAME"];root=pathlib.Path("/tmp/release")
+          ext=".apk" if t.startswith("ARM") else ".tar.gz" if t.startswith("Linux") else ".zip"
+          p=root/("Phoria-6.0.0-"+t+ext)
+          assert p.is_file(),p
+          d=pathlib.Path("bin" if t.startswith("ARM") else "bin/linux" if t.startswith("Linux") else "bin/windows")
+          names=("delirium_physics.dll","delirium_studio.dll") if t.startswith("Windows") else ("libdelirium_room.so","libdelirium_studio.so")
+          for n in names:
+              expected=(d/n).read_bytes()
+              if t.startswith("Linux"):
+                  with tarfile.open(p) as z:data=[z.extractfile(m).read() for m in z.getmembers() if m.isfile() and pathlib.Path(m.name).name==n]
+              else:
+                  with zipfile.ZipFile(p) as z:
+                      key=("lib/arm64-v8a/" if t=="ARM64" else "lib/armeabi-v7a/") + n if t.startswith("ARM") else n
+                      assert z.namelist().count(key)==1
+                      data=[z.read(key)]
+              assert data and all(x==expected for x in data),n
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phoria-v6-hotfix-${{ matrix.target }}
+          path: /tmp/release/Phoria-6.0.0-*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Phoria-v6-hotfix-*
+          path: work
+      - name: Verify five final packages before replacing release
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p assets
+          for platform in ARM64 ARM32; do
+            apk="work/Phoria-v6-hotfix-$platform/Phoria-6.0.0-$platform.apk"
+            unzip -tq "$apk"
+            unzip -Z1 "$apk" | grep -x AndroidManifest.xml
+            cp "$apk" "assets/PhoriaSandbox-V6.0-Android-$platform.apk"
+          done
+          for platform in Windows-AVX Windows-NoAVX; do
+            archive="work/Phoria-v6-hotfix-$platform/Phoria-6.0.0-$platform.zip"
+            unzip -tq "$archive"
+            cp "$archive" "assets/PhoriaSandbox-V6.0-$platform.zip"
+          done
+          mkdir linux
+          tar -xzf work/Phoria-v6-hotfix-Linux-x64/Phoria-6.0.0-Linux-x64.tar.gz -C linux
+          test -x linux/Phoria.x86_64
+          (cd linux && zip -qr ../assets/PhoriaSandbox-V6.0-Linux-x64.zip .)
+          unzip -tq assets/PhoriaSandbox-V6.0-Linux-x64.zip
+          test "$(find assets -type f | wc -l)" -eq 5
+          gh release view v6.0 --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          if ! grep -Fq 'V6.0 recovery and brace correction' notes.md; then
+            printf '\n\n## V6.0 recovery and brace correction\nFred now physically rolls into the back get-up, recovers at 1.25x clip speed, and keeps his protective arms active throughout Weak Brace before fading. All five builds have been replaced. 😛\n' >> notes.md
+          fi
+          gh release upload v6.0 assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit v6.0 --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          gh release view v6.0 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | map(.name)'
