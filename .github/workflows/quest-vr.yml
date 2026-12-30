@@ -145,4 +145,49 @@ jobs:
           	Input.parse_input_event(ev)
           	pressed = down
           	last_pos = pos
-          VR_EOF
+          VR_EOF           cat > /tmp/patch.py <<'PY_EOF'
+          import re
+          p=open('project.godot').read()
+          p=p.replace('[autoload]\n','[autoload]\n\nVRRig="*res://scripts/vr_rig.gd"',1)
+          p+='\n[xr]\n\nopenxr/enabled=true\nopenxr/reference_space=1\nshaders/enabled=true\n'
+          open('project.godot','w').write(p)
+          e=open('export_presets.cfg').read()
+          head=e[e.index('[preset.0]'):e.index('[preset.1]')]
+          q=head.replace('name="Android"','name="Quest"',1).replace('runnable=true','runnable=false')
+          q=q.replace('gradle_build/use_gradle_build=false','gradle_build/use_gradle_build=true')
+          q=q.replace('org.delirium.studio','org.delirium.studio.vr').replace('Phoria:Sandbox"','Phoria VR"')
+          q=q.replace('[preset.0.options]','[preset.0.options]\n\nxr_features/xr_mode=1\nxr_features/enable_meta_plugin=true')
+          n=len(re.findall(r'^\[preset\.\d+\]',e,re.M))
+          open('export_presets.cfg','a').write('\n'+q.replace('[preset.0',f'[preset.{n}'))
+          PY_EOF
+          python3 /tmp/patch.py
+      - name: Get Godot and Quest plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=https://github.com/godotengine/godot/releases/download/4.8-stable
+          curl -fsSLo /tmp/godot.zip $base/Godot_v4.8-stable_linux.x86_64.zip
+          curl -fsSLo /tmp/tpl.zip $base/Godot_v4.8-stable_export_templates.tpz
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
+          unzip -q /tmp/tpl.zip -d /tmp/tpl
+          mv /tmp/tpl/templates ~/.local/share/godot/export_templates/4.8.stable
+          gh release download -R GodotVR/godot_openxr_vendors -p '*.zip' -D /tmp/vendors
+          for z in /tmp/vendors/*.zip; do unzip -qo "$z" -d /tmp/vx; done
+          src=$(find /tmp/vx -type d -name godotopenxrvendors | head -1)
+          mkdir -p addons && cp -r "$src" addons/
+      - name: Build APK
+        run: |
+          keytool -genkeypair -keystore /tmp/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug"
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$ANDROID_HOME" "$JAVA_HOME" > ~/.config/godot/editor_settings-4.8.tres
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH=/tmp/debug.keystore
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          G=/tmp/godot/Godot_v4.8-stable_linux.x86_64
+          $G --headless --import || true
+          $G --headless --install-android-build-template --export-debug Quest /tmp/PhoriaVR.apk
+          test -s /tmp/PhoriaVR.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoriaVR
+          path: /tmp/PhoriaVR.apk
