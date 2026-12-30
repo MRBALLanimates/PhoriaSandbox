@@ -34,118 +34,119 @@ jobs:
           var grip_was := false
 
           func _ready() -> void:
-          	var xr := XRServer.find_interface("OpenXR")
-          	if xr == null or not xr.is_initialized():
-          		set_process(false)
-          		return
-          	process_priority = 1000
-          	process_mode = Node.PROCESS_MODE_ALWAYS
-          	var root := get_tree().root
-          	root.disable_3d = true
-          	root.transparent_bg = true
-          	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
-          	vp = SubViewport.new()
-          	vp.use_xr = true
-          	vp.world_3d = root.find_world_3d()
-          	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-          	add_child(vp)
-          	origin = XROrigin3D.new()
-          	vp.add_child(origin)
-          	head = XRCamera3D.new()
-          	head.far = 1000.0
-          	origin.add_child(head)
-          	head.current = true
-          	left = _hand("left_hand")
-          	right = _hand("right_hand")
-          	var mat := StandardMaterial3D.new()
-          	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-          	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-          	mat.no_depth_test = true
-          	mat.albedo_texture = root.get_texture()
-          	panel = MeshInstance3D.new()
-          	panel.mesh = quad
-          	panel.material_override = mat
-          	panel.position = Vector3(0, -0.1, -1.6)
-          	origin.add_child(panel)
-          	var ball := SphereMesh.new()
-          	ball.radius = 0.008
-          	ball.height = 0.016
-          	var dm := StandardMaterial3D.new()
-          	dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-          	dm.no_depth_test = true
-          	dm.render_priority = 1
-          	ball.material = dm
-          	dot.mesh = ball
-          	origin.add_child(dot)
+              var xr := XRServer.find_interface("OpenXR")
+              if xr == null or not xr.is_initialized():
+                  set_process(false)
+                  return
+              process_priority = 1000
+              process_mode = Node.PROCESS_MODE_ALWAYS
+              var root := get_tree().root
+              root.disable_3d = true
+              root.transparent_bg = true
+              DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+              vp = SubViewport.new()
+              vp.use_xr = true
+              vp.world_3d = root.find_world_3d()
+              vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+              add_child(vp)
+              origin = XROrigin3D.new()
+              vp.add_child(origin)
+              head = XRCamera3D.new()
+              head.far = 1000.0
+              origin.add_child(head)
+              head.current = true
+              left = _hand("left_hand")
+              right = _hand("right_hand")
+              var mat := StandardMaterial3D.new()
+              mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+              mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+              mat.no_depth_test = true
+              mat.albedo_texture = root.get_texture()
+              panel = MeshInstance3D.new()
+              panel.mesh = quad
+              panel.material_override = mat
+              panel.position = Vector3(0, -0.1, -1.6)
+              origin.add_child(panel)
+              var ball := SphereMesh.new()
+              ball.radius = 0.008
+              ball.height = 0.016
+              var dm := StandardMaterial3D.new()
+              dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+              dm.no_depth_test = true
+              dm.render_priority = 1
+              ball.material = dm
+              dot.mesh = ball
+              origin.add_child(dot)
 
           func _hand(tracker: String) -> XRController3D:
-          	var c := XRController3D.new()
-          	c.tracker = tracker
-          	c.pose = "aim"
-          	origin.add_child(c)
-          	return c
+              var c := XRController3D.new()
+              c.tracker = tracker
+              c.pose = "aim"
+              origin.add_child(c)
+              return c
 
           func _process(delta: float) -> void:
-          	var root := get_tree().root
-          	quad.size = Vector2(PANEL_W, PANEL_W * root.size.y / max(1.0, float(root.size.x)))
-          	var cam := root.get_camera_3d()
-          	if cam:
-          		if cam != last_cam:
-          			last_cam = cam
-          			offset = Vector3.ZERO
-          			origin.global_rotation = Vector3(0, cam.global_rotation.y, 0)
-          		var stick := left.get_vector2("primary")
-          		if stick.length() > 0.2:
-          			var f := -head.global_basis.z
-          			f.y = 0
-          			f = f.normalized()
-          			offset += (f * stick.y + f.cross(Vector3.UP) * stick.x) * 2.5 * delta
-          		var look := right.get_vector2("primary")
-          		offset.y += look.y * 1.5 * delta if absf(look.y) > 0.6 else 0.0
-          		if absf(look.x) > 0.7 and not turned:
-          			origin.rotate_y(-signf(look.x) * PI / 6.0)
-          		turned = absf(look.x) > 0.7
-          		origin.global_position = cam.global_position + offset
-          	var grip := left.is_button_pressed("grip_click")
-          	if grip and not grip_was:
-          		panel.visible = not panel.visible
-          	grip_was = grip
-          	_pointer(root)
+              var root := get_tree().root
+              quad.size = Vector2(PANEL_W, PANEL_W * root.size.y / max(1.0, float(root.size.x)))
+              var cam := root.get_camera_3d()
+              if cam:
+                  if cam != last_cam:
+                      last_cam = cam
+                      offset = Vector3.ZERO
+                      origin.global_rotation = Vector3(0, cam.global_rotation.y, 0)
+                  var stick := left.get_vector2("primary")
+                  if stick.length() > 0.2:
+                      var f := -head.global_basis.z
+                      f.y = 0
+                      f = f.normalized()
+                      offset += (f * stick.y + f.cross(Vector3.UP) * stick.x) * 2.5 * delta
+                  var look := right.get_vector2("primary")
+                  offset.y += look.y * 1.5 * delta if absf(look.y) > 0.6 else 0.0
+                  if absf(look.x) > 0.7 and not turned:
+                      origin.rotate_y(-signf(look.x) * PI / 6.0)
+                  turned = absf(look.x) > 0.7
+                  origin.global_position = cam.global_position + offset
+              var grip := left.is_button_pressed("grip_click")
+              if grip and not grip_was:
+                  panel.visible = not panel.visible
+              grip_was = grip
+              _pointer(root)
 
           func _pointer(root: Window) -> void:
-          	var hit := false
-          	if panel.visible and right.get_has_tracking_data():
-          		var inv := panel.global_transform.affine_inverse()
-          		var a := inv * right.global_position
-          		var d := inv.basis * -right.global_basis.z
-          		if d.z < -0.001 and a.z > 0:
-          			var p := a + d * (-a.z / d.z)
-          			var uv := Vector2(p.x / quad.size.x + 0.5, 0.5 - p.y / quad.size.y)
-          			if Rect2(0, 0, 1, 1).has_point(uv):
-          				hit = true
-          				dot.global_position = panel.global_transform * p
-          				var pos := uv * Vector2(root.size)
-          				var trig := right.is_button_pressed("trigger_click")
-          				if trig != pressed:
-          					_touch(pos, trig)
-          				elif pressed and pos.distance_to(last_pos) > 2.0:
-          					var drag := InputEventScreenDrag.new()
-          					drag.position = pos
-          					drag.relative = pos - last_pos
-          					Input.parse_input_event(drag)
-          					last_pos = pos
-          	dot.visible = hit
-          	if pressed and not hit:
-          		_touch(last_pos, false)
+              var hit := false
+              if panel.visible and right.get_has_tracking_data():
+                  var inv := panel.global_transform.affine_inverse()
+                  var a := inv * right.global_position
+                  var d := inv.basis * -right.global_basis.z
+                  if d.z < -0.001 and a.z > 0:
+                      var p := a + d * (-a.z / d.z)
+                      var uv := Vector2(p.x / quad.size.x + 0.5, 0.5 - p.y / quad.size.y)
+                      if Rect2(0, 0, 1, 1).has_point(uv):
+                          hit = true
+                          dot.global_position = panel.global_transform * p
+                          var pos := uv * Vector2(root.size)
+                          var trig := right.is_button_pressed("trigger_click")
+                          if trig != pressed:
+                              _touch(pos, trig)
+                          elif pressed and pos.distance_to(last_pos) > 2.0:
+                              var drag := InputEventScreenDrag.new()
+                              drag.position = pos
+                              drag.relative = pos - last_pos
+                              Input.parse_input_event(drag)
+                              last_pos = pos
+              dot.visible = hit
+              if pressed and not hit:
+                  _touch(last_pos, false)
 
           func _touch(pos: Vector2, down: bool) -> void:
-          	var ev := InputEventScreenTouch.new()
-          	ev.position = pos
-          	ev.pressed = down
-          	Input.parse_input_event(ev)
-          	pressed = down
-          	last_pos = pos
-          VR_EOF           cat > /tmp/patch.py <<'PY_EOF'
+              var ev := InputEventScreenTouch.new()
+              ev.position = pos
+              ev.pressed = down
+              Input.parse_input_event(ev)
+              pressed = down
+              last_pos = pos
+          VR_EOF
+          cat > /tmp/patch.py <<'PY_EOF'
           import re
           p=open('project.godot').read()
           p=p.replace('[autoload]\n','[autoload]\n\nVRRig="*res://scripts/vr_rig.gd"',1)
