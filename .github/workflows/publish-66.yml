@@ -1,0 +1,45 @@
+name: Publish completed 6.6 exports
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-66.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52652847016
+          pattern: Phoria-v66-*
+          merge-multiple: true
+          path: work
+      - name: Publish completed packages
+        run: |
+          set -euxo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,name > releases.json
+          cat releases.json
+          tag=$(jq -r '[.[]|select(.tagName|test("(^|[^0-9])6[.]5([^0-9]|$)"))] | if length==1 then .[0].tagName else empty end' releases.json)
+          test -n "$tag"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets > old.json
+          mkdir assets
+          for p in ARM32 ARM64 Windows-AVX Windows-NoAVX Linux-x64; do
+            case "$p" in
+              ARM*) ext=apk;;
+              Linux*) ext=tar.gz;;
+              *) ext=zip;;
+            esac
+            f="work/Phoria-6.6.0-$p.$ext"
+            test -s "$f"
+            cp "$f" assets/
+          done
+          gh release upload "$tag" assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets > new.json
+          for f in assets/*; do jq -e --arg n "$(basename "$f")" --argjson s "$(stat -c%s "$f")" 'any(.assets[]; .name==$n and .size==$s)' new.json; done
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
