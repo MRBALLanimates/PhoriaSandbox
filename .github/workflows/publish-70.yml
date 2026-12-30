@@ -1,0 +1,37 @@
+name: Publish verified v7.0 builds
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-70.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52763588904
+          pattern: Phoria-v70-*
+          path: work
+      - name: Publish packages
+        run: |
+          set -euo pipefail
+          mkdir release
+          for suffix in ARM64.apk ARM32.apk Windows-AVX.zip Windows-NoAVX.zip Linux-x64.tar.gz; do
+            name="Phoria-7.0.0-$suffix"
+            mapfile -t files < <(find work -type f -name "$name")
+            test "${#files[@]}" -eq 1
+            cp "${files[0]}" "release/$name"
+          done
+          if ! gh release view v7.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v7.0 --draft --repo "$GITHUB_REPOSITORY" --target 506e2c06b5048415ede84f88688557832910b9cd --title "v7.0 - Quick update to modding!" --notes "Hey guys!! A quick update for modding! Improved auto-rigging for anime and humanoid models, VRM support, Japanese bone names, and better fitting for stylized characters. Sunbreak Ridge and the updated animated NPCs are here too! Enjoy!"
+          fi
+          gh release upload v7.0 release/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit v7.0 --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view v7.0 --repo "$GITHUB_REPOSITORY" --json assets,url
