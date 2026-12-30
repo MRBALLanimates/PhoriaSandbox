@@ -30,6 +30,7 @@ func _valid_source(r:Dictionary)->bool:
 	var source:int=int(r.get("source",-1))
 	return source>=0 and sandbox._alive(source) and brain.identities.get(source,-2)==int(r.get("identity",-1))
 func _eligible(id:int)->bool:
+	if host.agents.get(id,{}).get("revamp_dummy",false) and int(host.agents[id].get("team",0))!=0:return false
 	return sandbox.ai_enabled and id!=sandbox.hero and not Fighters.PROFILES.has(str(sandbox.roles.get(id,""))) and sandbox.brains.has(id) and brain.physical(id) and sandbox._alive(id) and not host._skate_owns(id)
 func _safe(id:int)->bool:
 	return not brain.blocked(id) and not brain.restrained.has(id) and not host.runtime.is_fallen(id) and (host.recovery.feet_supported(id) or host.runtime.is_balancing(id))
@@ -49,15 +50,22 @@ static func choose(courage:float,expressive:float,pressure:float,energy:float,di
 	if pressure>0.48 and courage<0.68:return "Retreat"
 	return "Investigate"
 func aim(id:int,source:int)->void:
+	if host.agents.get(id,{}).get("revamp_dummy",false) and source!=sandbox.hero:return
 	if not enabled or not brain.fear_enabled or not _eligible(id) or not sandbox._alive(source) or id==source:return
 	var p:Vector3=host.runtime.center(id);var at:Vector3=host.runtime.center(source)
 	if p.distance_squared_to(at)>144.0 or not sandbox._visible(p+Vector3.UP*0.4,at+Vector3.UP*0.4):return
 	_receive(id,at,source,0.66,true)
+func floating_aim(id:int,origin:Vector3)->void:
+	if not enabled or not brain.fear_enabled or not _eligible(id):return
+	if not host.agents.get(id,{}).get("revamp_dummy",false) or int(host.agents[id].get("team",0))!=0:return
+	_receive(id,origin,-1,0.66,false)
+	var r:Dictionary=sandbox.brains[id].get("danger_response",{})
+	if not r.is_empty():r["mode"]="Hands up" if surrender else "Retreat"
 func missed_player_shot(source:int,hit:int)->void:
 	if source!=sandbox.hero or not enabled or not surrender or not brain.fear_enabled:return
 	var victim:int=brain.emotions.aim_victim
 	if victim<0 or victim==hit or not _eligible(victim) or brain.time-brain.emotions.last_aim_contact>1.2:return
-	if str(sandbox.roles.get(victim,""))!="Civilian":return
+	if str(sandbox.roles.get(victim,""))!="Civilian" and not host.agents.get(victim,{}).get("revamp_dummy",false):return
 	if brain.emotions.aim_identity!=int(brain.identities.get(victim,-2)):return
 	var b:Dictionary=sandbox.brains[victim]
 	var at:Vector3=host.runtime.center(source)
@@ -91,6 +99,9 @@ func process_sounds()->void:
 		var source:int=int(selected["source"]) if visible and _valid_source(selected) else -1
 		if brain.cortex.social.active_participant(id,source):continue
 		_receive(id,point,source,best*0.58,false)
+		if host.agents.get(id,{}).get("revamp_dummy",false):
+			var response:Dictionary=sandbox.brains[id].get("danger_response",{})
+			if not response.is_empty() and not response.get("direct",false) and best>=0.30:response["mode"]="Retreat"
 func _receive(id:int,point:Vector3,source:int,strength:float,direct:bool)->void:
 	var b:Dictionary=sandbox.brains[id];var old:Dictionary=b.get("danger_response",{})
 	var now:float=brain.time

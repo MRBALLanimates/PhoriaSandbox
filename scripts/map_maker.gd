@@ -20,6 +20,7 @@ var drag_dims:Vector3=Vector3.ONE
 var drag_picker:OptionButton
 var spin_axis:OptionButton
 var pins:Dictionary={}
+var pin_cooldown:Dictionary={}
 var turret_times:Dictionary={}
 
 var outline:MeshInstance3D
@@ -103,6 +104,7 @@ func build(tab:VBoxContainer)->void:
 		if _valid():selected.set_meta("map_power",power_edit.value);_edited())
 	_btn(tab,"Release spike-held Homers",release_pins)
 	_btn(tab,"Reset range scores",reset_scores)
+	host.map_graphics.build(tab,self)
 	_label(tab,"Named maps • portable JSON export/import")
 	name_edit=LineEdit.new();name_edit.text="My map";name_edit.placeholder_text="Map name";tab.add_child(name_edit)
 	map_picker=OptionButton.new();tab.add_child(map_picker);map_picker.item_selected.connect(func(i:int):name_edit.text=map_picker.get_item_text(i))
@@ -163,7 +165,7 @@ func _mesh(b:RigidBody3D)->MeshInstance3D:
 func _box_budget(extra:int)->bool:
 	var count:int=0 if host.native_static_mesh else host.static_boxes.size()
 	for b in host.props:
-		if is_instance_valid(b):count+=host._prop_collision_parts(b).size()
+		if is_instance_valid(b):count+=8 if b.get_meta("kind","")=="Spike" else host._prop_collision_parts(b).size()
 	return host.props.size()<host.MAX_PROPS and count+extra<=64
 func spawn_selected()->void:
 	if host.runtime==null or (host.animator!=null and host.animator.recording):return
@@ -187,6 +189,9 @@ func spawn_geometry(kind:String,at:Vector3)->RigidBody3D:
 	b.set_meta("kind",kind);b.set_meta("map_geometry",true);b.set_meta("half",dims*0.5);b.set_meta("map_power",10.0);_id(b)
 	var c:=CollisionShape3D.new();var mi:=MeshInstance3D.new();b.add_child(c);b.add_child(mi)
 	var material:=StandardMaterial3D.new();material.albedo_color=Color(0.35,0.57,0.70) if kind not in ["Spike","Damage block","Sandbox turret"] else Color(0.75,0.25,0.20);mi.material_override=material
+	if kind=="Spike":
+		material.albedo_color=Color("9299a2");material.metallic=.68;material.roughness=.32
+		b.continuous_cd=true
 	host.add_child(b);b.global_position=at+Vector3.UP*(dims.y*0.5+0.02);host.props.append(b);_resize(b,dims)
 	if kind=="Ramp":b.rotation.x=-0.30
 	if kind=="Sandbox turret":
@@ -202,7 +207,7 @@ func _resize(b:RigidBody3D,dims:Vector3)->void:
 		if child is CollisionShape3D:c=child;break
 	if c==null or m==null:return
 	dims=Vector3(clampf(dims.x,0.1,30),clampf(dims.y,0.1,30),clampf(dims.z,0.1,30))
-	if (Construction.is_structure(kind) and Construction.anchored(b)) or kind in Construction.FURNITURE:
+	if kind!="Spike" and ((Construction.is_structure(kind) and Construction.anchored(b)) or kind in Construction.FURNITURE):
 		Construction.rebuild(b,kind,dims,m.material_override)
 		if bool(b.get_meta("bounded_prop",false)):b.mass=Construction.mass_for(kind,dims)
 		return
@@ -214,6 +219,7 @@ func _resize(b:RigidBody3D,dims:Vector3)->void:
 	elif kind in ["Cylinder","Barrel","Traffic barrel","Spike"]:
 		var diameter:float=maxf(dims.x,dims.z);dims.x=diameter;dims.z=diameter
 		if kind=="Spike":
+			b.remove_meta("construction_parts")
 			var shape:=ConvexPolygonShape3D.new();var points:=PackedVector3Array([Vector3(0,dims.y*0.5,0)])
 			for j in range(12):points.append(Vector3(cos(j*TAU/12)*diameter*0.5,-dims.y*0.5,sin(j*TAU/12)*diameter*0.5))
 			shape.points=points;c.shape=shape
@@ -245,6 +251,8 @@ func set_color(value:Color)->void:
 	if updating or not _valid():return
 	var m:MeshInstance3D=_mesh(selected)
 	if m==null:return
+	if selected.has_meta("map_surface"):
+		var surface:Dictionary=selected.get_meta("map_surface").duplicate(true);surface.tint=value.to_html(false);host.map_graphics.apply_surface(selected,surface);_edited();return
 	var mat:=StandardMaterial3D.new();mat.albedo_color=value;m.material_override=mat
 	if selected.has_meta("construction_parts"):
 		for child in selected.get_children():
@@ -322,7 +330,7 @@ func unweld_selected()->void:
 			welds.remove_at(i)
 func delete_selected()->void:
 	if not _valid():return
-	unweld_selected();host._release_all_taxi_holds()
+	unweld_selected();host._release_all_taxi_holds();release_spike_pins(selected)
 	if host.taxi==selected:host.taxi=null;host.taxi_drive=false
 	host.props.erase(selected);selected.queue_free();selected=null;refresh();_edited()
 func duplicate_selected()->void:
@@ -375,7 +383,7 @@ func tick(dt:float,advance:bool)->void:
 			if is_instance_valid(w["joint"]):w["joint"].queue_free()
 			welds.remove_at(i)
 	if not advance:return
-	_tick_pins()
+	_tick_pins(dt)
 	if enabled and not preview and host.session_mode!=3 and host.drawer.visible and host.drawer_tabs.current_tab==host.tab_index.get("Map maker",-1):return
 	action_clock+=dt;poll+=dt
 	var hazards:bool=poll>=0.20
@@ -406,10 +414,26 @@ func tick(dt:float,advance:bool)->void:
 					var i:int=int(b.get_meta("map_waypoint",0))%points.size();var d:Vector3=_vec(points[i])-b.global_position;d.y=0
 					if d.length()<2.5:i=(i+1)%points.size();b.set_meta("map_waypoint",i);d=_vec(points[i])-b.global_position;d.y=0
 					var local:Vector3=b.global_basis.inverse()*d.normalized();b.freeze=false;b.drive(Vector2(clampf(-local.x*2.0,-1,1),0.65 if local.z>0.15 else 0.30),clampf(float(m.get("speed",6.0)),2,12),dt,false)
-		if hazards and (host.session_mode!=3 or preview):_hazard(b)
+		if (hazards or b.get_meta("kind","")=="Spike") and (host.session_mode!=3 or preview):_hazard(b)
 func _hazard(b:RigidBody3D)->void:
 	var kind:String=str(b.get_meta("kind",""))
-	if kind not in ["Damage block","Spike","Sandbox turret"] or host.injuries==null:return
+	if kind in ["Mine","Banana peel"]:
+		if b.get_meta("revamp_spent",false):return
+		for id in host.agents:
+			if host.runtime.is_dead(id):continue
+			var f:PackedFloat32Array=host.runtime.part_frames(id)
+			if f.size()!=147:continue
+			for part in [3,6]:
+				var foot:=Vector3(f[part*7],f[part*7+2],-f[part*7+1])
+				if foot.distance_to(b.global_position)>.28:continue
+				if kind=="Mine":
+					b.set_meta("revamp_spent",true);host.revamp_explode(b.global_position,3.0,65.0);host.props.erase(b);b.queue_free();return
+				if action_clock>=float(b.get_meta("slip_at",0.0)):
+					b.set_meta("slip_at",action_clock+2.0);host.runtime.impulse(id,part,foot,Vector3(0,0,5))
+		return
+	if kind=="Spike":
+		_spike_contact(b);return
+	if kind not in ["Damage block","Sandbox turret"] or host.injuries==null:return
 	var power:float=clampf(float(b.get_meta("map_power",10.0)),0.0,50.0)
 	if power<=0.0:return
 	var half:Vector3=b.get_meta("half",Vector3.ONE*0.5)
@@ -444,16 +468,97 @@ func _hazard(b:RigidBody3D)->void:
 				var p:=Vector3(frames[part*7],frames[part*7+2],-frames[part*7+1]);local=b.to_local(p)
 				if absf(local.x)<=half.x+0.12 and absf(local.y)<=half.y+0.12 and absf(local.z)<=half.z+0.12:
 					host.injuries.hit(id,part,p,power);last_hit[key]=action_clock+0.75
-					if kind=="Spike" and not host.runtime.is_severed(id,part) and not pins.has(id) and host.drag_id!=id and not host.taxi_holds.has(id):
-						# A fictional contact latch: the native solver keeps all joints live.
-						var local_radius:float=half.x*clampf((half.y-local.y)/maxf(0.2,2.0*half.y),0.0,1.0)
-						if Vector2(local.x,local.z).length()<=local_radius+0.12 and host.runtime.velocity(id).length()>0.5:
-							if host.runtime.grab(id,part,p,p)>=0:pins[id]={"body":b,"part":part,"anchor":local,"until":action_clock+2.5}
 					break
+
+func _pin_key(id:int,part:int)->String:return "%d:%d"%[id,part]
+func actor_pinned(id:int)->bool:
+	for pin in pins.values():
+		if pin.id==id:return true
+	return false
+
+func _spike_contact(b:RigidBody3D)->void:
+	var half:Vector3=b.get_meta("half",Vector3.ONE*.5)
+	var tip:Vector3=b.to_global(Vector3(0,half.y,0))
+	var axis:Vector3=b.global_basis.y.normalized()
+	var previous:Vector3=b.get_meta("last_tip",tip)
+	b.set_meta("last_tip",tip)
+	if previous.distance_to(tip)>half.y*2.0:previous=tip
+	for id in host.agents:
+		if host.taxi_holds.has(id) or host._skate_owns(id):continue
+		if host.runtime.center(id).distance_to(b.global_position)>half.y+2.0+previous.distance_to(tip):continue
+		var frames:PackedFloat32Array=host.runtime.part_frames(id)
+		if frames.size()!=147:continue
+		var body_rig:Array=host.agents[id].rig
+		var best:Dictionary={};var best_gap:float=INF
+		# Continuous tip sweep, plus contact along the full tapered shaft.
+		var sweep:PackedFloat32Array=host.runtime.ray_pick(id,previous-axis*minf(.18,half.y*.5),tip+axis*.035)
+		for part in range(21):
+			var key:String=_pin_key(id,part)
+			if pins.has(key) or host.runtime.is_severed(id,part):continue
+			var cooldown:String=key+":"+str(b.get_instance_id())
+			if action_clock<float(pin_cooldown.get(cooldown,0.0)):continue
+			var j:int=part*7
+			var center:=Vector3(frames[j],frames[j+2],-frames[j+1])
+			var q:Quaternion=host.ZUP*Quaternion(frames[j+3],frames[j+4],frames[j+5],frames[j+6])
+			var radius:float=float(body_rig[part].get("radius",.08))
+			var length:float=float(body_rig[part].get("half",0.0))
+			if body_rig[part].get("boxed")!=null:
+				var box:Array=body_rig[part].boxed
+				radius=minf(float(box[0]),float(box[2]));length=maxf(0.0,float(box[1])-radius)
+			if sweep.size()==4 and int(sweep[0])==part:
+				var point:=Vector3(sweep[1],sweep[2],sweep[3])
+				best={"part":part,"point":point,"center":center,"q":q,"y":b.to_local(point).y,"extent":radius+length*absf((q*Vector3.UP).dot(axis))}
+				best_gap=-100.0;break
+			for sample in [-1.0,-.5,0.0,.5,1.0]:
+				var at:Vector3=center+q*Vector3(0,length*sample,0)
+				var local:Vector3=b.to_local(at)
+				var radial:=Vector2(local.x,local.z)
+				var r:float=maxf(half.x,half.z)
+				var a:=Vector2(0,half.y);var base:=Vector2(r,-half.y)
+				var v:=Vector2(radial.length(),local.y)
+				var closest:Vector2=a+(base-a)*clampf((v-a).dot(base-a)/(base-a).length_squared(),0.0,1.0)
+				var inside:bool=local.y>=-half.y and local.y<=half.y and radial.length()<=r*(half.y-local.y)/(2.0*half.y)
+				var gap:float=0.0 if inside else v.distance_to(closest)
+				if gap>radius+.035 or gap>=best_gap:continue
+				var direction:Vector2=radial.normalized() if radial.length_squared()>0.000001 else Vector2.RIGHT
+				var surface:Vector3=b.to_global(Vector3(direction.x*closest.x,closest.y,direction.y*closest.x))
+				var point:Vector3=at+(surface-at).limit_length(radius)
+				best={"part":part,"point":point,"center":center,"q":q,"y":closest.y,"extent":radius+length*absf((q*Vector3.UP).dot(axis))}
+				best_gap=gap
+		if best.is_empty():continue
+		var part:int=best.part
+		var key:String=_pin_key(id,part)
+		var anchor:=Vector3(0,clampf(float(best.y),-half.y+.035,half.y),0)
+		# Do not let a pointer leash replace this attachment.
+		if host.drag_id==id and not host.drag_is_soft:
+			host.runtime.release(id,host.drag_part);host.drag_is_soft=true
+		if host.runtime.grab(id,part,best.point,b.to_global(anchor))<0:continue
+		var power:float=float(b.get_meta("map_power",10.0))
+		pins[key]={"id":id,"body":b,"part":part,"anchor":anchor,"local_contact":best.q.inverse()*(best.point-best.center),"extent":best.extent,"slide":0.0}
+		if host.injuries!=null:host.injuries.hit(id,part,best.point,power)
+		preload("res://scripts/revamp_penetration.gd").update(host,pins[key],id,part,best.point,axis,maxf(.015,half.y-anchor.y),power)
+
+# The locked V4 SDK exposes shared world boxes, not actor/part collision masks.
+# Suppress only shaft sections intersecting a latched part; all other native
+# colliders and the Godot prop collision remain untouched.
+func spike_collision_mask(b:RigidBody3D)->int:
+	var half:Vector3=b.get_meta("half",Vector3.ONE*.5)
+	var mask:int=0
+	for pin in pins.values():
+		if pin.body!=b:continue
+		var extent:float=maxf(.06,float(pin.extent))+.04
+		for i in range(8):
+			var y:float=-half.y+2.0*half.y*(float(i)+.5)/8.0
+			if absf(y-float(pin.anchor.y))<extent+half.y/8.0:mask|=1<<i
+	return mask
+
 func describe(b:RigidBody3D)->Dictionary:
 	var row:Dictionary=_transform(b);var mesh:MeshInstance3D=_mesh(b);var color:Color=Color(0.5,0.5,0.5)
 	if mesh!=null and mesh.material_override is StandardMaterial3D:color=mesh.material_override.albedo_color
 	row.merge({"id":_id(b),"kind":str(b.get_meta("kind","Box")),"geometry":bool(b.get_meta("map_geometry",false)),"size":_v(b.get_meta("half",Vector3.ONE*0.5)*2.0),"mass":b.mass,"frozen":Construction.anchored(b) or bool(b.get_meta("editor_frozen",b.freeze)),"gravity":b.gravity_scale,"color":[color.r,color.g,color.b,color.a],"motion":b.get_meta("map_motion",{}).duplicate(true),"power":float(b.get_meta("map_power",10.0)),"weapon":int(b.get_meta("weapon_index",-1))},true)
+	if b.has_meta("map_surface"):row["surface"]=b.get_meta("map_surface").duplicate(true)
+	if b.has_meta("vehicle_variant"):row["vehicle_variant"]=str(b.get_meta("vehicle_variant"))
+	if b.has_meta("fighter_role"):row["fighter_role"]=str(b.get_meta("fighter_role"))
 	return row
 func restore(row:Dictionary)->RigidBody3D:
 	var kind:String=str(row.get("kind","Box"));var at:Vector3=_vec(row.get("position",[])).clamp(Vector3(-99,-10,-99),Vector3(99,99,99));var b:RigidBody3D
@@ -462,19 +567,22 @@ func restore(row:Dictionary)->RigidBody3D:
 	else:
 		var count:int=host.props.size()
 		if kind=="Gun":host._spawn_weapon(int(row.get("weapon",-1)),at)
+		elif kind=="Melee weapon" and str(row.get("fighter_role","")) in ["Fighter","Lancer","Swordsman","Sheriff","Archer","Berserk","Ninja"]:host.sandbox.spawn_melee_pickup(str(row.fighter_role),at)
+		elif kind=="Taxi" and str(row.get("vehicle_variant","")) in ["Police cruiser","Civic sedan","Utility wagon","Road sedan","Sport coupe","Off-road SUV"]:host._spawn_prop(str(row.vehicle_variant),at)
 		else:host._spawn_prop(kind,at)
 		if host.props.size()>count:b=host.props.back()
 	if not is_instance_valid(b):return null
 	b.global_transform=_decode(row);b.global_position=at;b.freeze=Construction.anchored(b) or bool(row.get("frozen",true));b.gravity_scale=clampf(float(row.get("gravity",1.0)),0.0,2.0);b.mass=clampf(float(row.get("mass",12.0)),0.5,45.0) if bool(b.get_meta("bounded_prop",false)) else clampf(float(row.get("mass",12.0)),0.1,3000.0)
-	if kind not in ["Taxi","Gun"]:_resize(b,_vec(row.get("size",[]),Vector3.ONE))
+	if kind not in ["Taxi","Gun","Melee weapon","Banana peel","Traffic cone"]:_resize(b,_vec(row.get("size",[]),Vector3.ONE))
 	if Construction.anchored(b):b.set_meta("editor_frozen",true);b.freeze=true
 	if bool(b.get_meta("bounded_prop",false)):b.mass=clampf(float(row.get("mass",b.mass)),0.5,45.0)
 	var rgba:Variant=row.get("color",[]);var mesh:MeshInstance3D=_mesh(b)
-	if rgba is Array and rgba.size()==4 and mesh!=null and kind!="Taxi":
+	if rgba is Array and rgba.size()==4 and mesh!=null and kind not in ["Taxi","Gun","Melee weapon","Banana peel","Traffic cone"]:
 		var material:=StandardMaterial3D.new();material.albedo_color=Color(float(rgba[0]),float(rgba[1]),float(rgba[2]),float(rgba[3]));mesh.material_override=material
 		if b.has_meta("construction_parts"):
 			for child in b.get_children():
 				if child is MeshInstance3D and not child.is_in_group("showcase_contact_ao"):child.material_override=material
+	if row.has("surface"):host.map_graphics.apply_surface(b,row.surface)
 	var motion:Variant=row.get("motion",{})
 	if motion is Dictionary:b.set_meta("map_motion",motion.duplicate(true))
 	b.set_meta("map_power",clampf(float(row.get("power",10.0)),0,50))
@@ -487,7 +595,7 @@ func _map_data()->Dictionary:
 		if is_instance_valid(b):objects.append(describe(b))
 	for w in welds:
 		if is_instance_valid(w["a"]) and is_instance_valid(w["b"]):links.append([_id(w["a"]),_id(w["b"])])
-	return {"format":"delirium-map","version":1,"name":name_edit.text.strip_edges(),"stage":host.stage,"objects":objects,"welds":links,"next_id":next_id,"camera":Exchange.camera(host),"thumbnail":saved_thumbnail}
+	return {"format":"delirium-map","version":1,"name":name_edit.text.strip_edges(),"stage":host.stage,"objects":objects,"welds":links,"next_id":next_id,"camera":Exchange.camera(host),"thumbnail":saved_thumbnail,"graphics":host.map_graphics.config.duplicate(true)}
 func _path()->String:
 	var safe:String=name_edit.text.strip_edges().validate_filename();return FOLDER+(safe if not safe.is_empty() else "My map")+".dmap.json"
 func _write(path:String)->bool:
@@ -504,7 +612,7 @@ func refresh_maps()->void:
 func new_map()->void:
 	if host.runtime==null or (host.animator!=null and host.animator.recording):return
 	if host.session_mode not in [0,3]:host._set_session(0)
-	host._set_stage("Empty");host._open_named("Map maker");refresh();_note("New blank map")
+	host._set_stage("Empty");host.map_graphics._set_config("enabled",true);host._open_named("Map maker");refresh();_note("New blank map")
 func load_map()->void:_read(_path())
 func _is_vec(v:Variant)->bool:
 	if not v is Array or v.size()!=3:return false
@@ -522,6 +630,7 @@ func _valid_row(row:Variant)->bool:
 			if not (c is int or c is float) or not is_finite(float(c)):return false
 	for k in ["position","rotation","size"]:
 		if not _is_vec(row.get(k,null)):return false
+	if row.has("surface") and not host.map_graphics.valid_surface(row.surface):return false
 	var m:Variant=row.get("motion",{})
 	if not m is Dictionary:return false
 	for k in ["mode","axis","seconds","speed"]:
@@ -544,6 +653,7 @@ func _read(path:String,open_panel:bool=true)->bool:
 	return restore_data(data,open_panel)
 func validate_map_data(data:Dictionary)->bool:
 	if data.get("format","")!="delirium-map" or data.get("version",0)!=1 or not data.get("objects") is Array or data.objects.size()>host.MAX_PROPS:return false
+	if not host.map_graphics.valid_config(data.get("graphics",{})):return false
 	if not data.get("stage") is String or data.stage not in host.MainMenu.MAPS:return false
 	if not data.get("name","") is String or not data.get("welds",[]) is Array:return false
 	if data.get("welds",[]).size()>host.MAX_PROPS*2:return false
@@ -570,7 +680,8 @@ func restore_data(data:Dictionary,open_panel:bool=false)->bool:
 	if links is Array:
 		for link in links:
 			if link is Array and link.size()==2 and created.has(str(link[0])) and created.has(str(link[1])):_create_weld(created[str(link[0])],created[str(link[1])])
-	name_edit.text=str(data.get("name","My map"))
+	host.map_graphics.config=data.get("graphics",{}).duplicate(true);host.map_graphics.apply();host.map_graphics.sync_ui()
+	if is_instance_valid(name_edit):name_edit.text=str(data.get("name","My map"))
 	saved_camera=data.get("camera",{}) if Exchange.camera_valid(data.get("camera")) else {}
 	saved_thumbnail=str(data.get("thumbnail",""))
 	if open_panel:host._open_named("Map maker")
@@ -614,19 +725,69 @@ func range_hit(b:Variant)->void:
 			if is_instance_valid(mat):mat.emission_enabled=false)
 	_note("Range target hits: %d"%hits)
 
-func _tick_pins()->void:
+func _drop_pin(key:String,cooldown:bool=true)->void:
+	if not pins.has(key):return
+	var pin:Dictionary=pins[key]
+	if host.runtime!=null and host.agents.has(pin.id):host.runtime.release(pin.id,pin.part)
+	if cooldown and is_instance_valid(pin.body):
+		pin_cooldown[key+":"+str(pin.body.get_instance_id())]=action_clock+.65
+	pins.erase(key)
+
+func _tick_pins(dt:float)->void:
 	if host.runtime==null:return
-	for id in pins.keys():
-		var pin:Dictionary=pins[id];var b:Variant=pin["body"];var part:int=pin["part"]
-		if not host.agents.has(id):pins.erase(id);continue
-		if not is_instance_valid(b) or not host.props.has(b) or host.runtime.is_severed(id,part) or host.drag_id==id or action_clock>=float(pin["until"]):
-			host.runtime.release(id,part);pins.erase(id);continue
-		host.runtime.move_grab(id,part,b.to_global(pin["anchor"]))
+	for key in pin_cooldown.keys():
+		if action_clock>=float(pin_cooldown[key]):pin_cooldown.erase(key)
+	for key in pins.keys():
+		var pin:Dictionary=pins[key];var b:Variant=pin.body;var id:int=pin.id;var part:int=pin.part
+		if not host.agents.has(id) or not is_instance_valid(b) or not host.props.has(b) or host.runtime.is_severed(id,part):
+			_drop_pin(key,false);continue
+		var f:PackedFloat32Array=host.runtime.part_frames(id)
+		var motion:PackedFloat32Array=host.runtime.part_motion(id)
+		if f.size()!=147 or motion.size()!=126:continue
+		var j:int=part*7;var k:int=part*6
+		var q:Quaternion=host.ZUP*Quaternion(f[j+3],f[j+4],f[j+5],f[j+6])
+		var p:=Vector3(f[j],f[j+2],-f[j+1])+q*Vector3(pin.local_contact)
+		var half:Vector3=b.get_meta("half",Vector3.ONE*.5)
+		var axis:Vector3=b.global_basis.y.normalized()
+		var anchor:Vector3=pin.anchor
+		var local:Vector3=b.to_local(p)
+		var axial_speed:float=(Vector3(motion[k],motion[k+2],-motion[k+1])-b.linear_velocity-b.angular_velocity.cross(p-b.global_position)).dot(axis)
+		var pull:float=0.0
+		if host.drag_id==id:
+			# Pulling any connected part upward transmits drag tension to the grip.
+			var dj:int=host.drag_part*7
+			if dj>=0 and dj+2<f.size():
+				var grabbed:=Vector3(f[dj],f[dj+2],-f[dj+1])
+				pull=(host.drag_goal-grabbed).dot(axis)
+		var slide:float=float(pin.slide)
+		if pull>.07:
+			slide=clampf(pull*6.0,.35,3.5)
+		elif axial_speed>.8:
+			slide=clampf(axial_speed-.6,0.0,3.5)
+		else:
+			slide=clampf(slide+(-3.5*axis.y-slide*3.0)*dt,-1.5,.6)
+			if axial_speed<-.2:slide=minf(slide,maxf(-1.5,axial_speed*.8))
+		anchor.y=clampf(anchor.y+slide*dt,-half.y+.035,half.y+.06)
+		pin.slide=slide;pin.anchor=anchor
+		if anchor.y>=half.y+.04 and (pull>.07 or axial_speed>.8) and local.y>=half.y-.09:
+			_drop_pin(key);continue
+		host.runtime.move_grab(id,part,b.to_global(anchor))
+		if local.distance_to(anchor)>1.1:
+			_drop_pin(key);continue
+		var tip:Vector3=b.to_global(Vector3(0,half.y,0))
+		preload("res://scripts/revamp_penetration.gd").update(host,pin,id,part,p,axis,maxf(0.0,(tip-p).dot(axis)),float(b.get_meta("map_power",10.0)))
+
+func release_actor_pins(id:int)->void:
+	for key in pins.keys():
+		if pins[key].id==id:_drop_pin(key,false)
+
+func release_spike_pins(b:RigidBody3D)->void:
+	for key in pins.keys():
+		if pins[key].body==b:_drop_pin(key,false)
+
 func release_pins()->void:
-	if host.runtime!=null:
-		for id in pins.keys():
-			if host.agents.has(id):host.runtime.release(id,int(pins[id]["part"]))
-	pins.clear()
+	for key in pins.keys():_drop_pin(key,false)
+	pin_cooldown.clear()
 func reset_scores()->void:
 	for b in host.props:
 		if is_instance_valid(b) and b.get_meta("kind","")=="Range target":b.set_meta("range_hits",0)

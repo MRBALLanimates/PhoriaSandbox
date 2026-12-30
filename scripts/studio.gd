@@ -27,7 +27,7 @@ func open_creator_studio(kind:String)->void:
 	creator_studio=preload("res://scripts/creator_studio.gd").new()
 	creator_studio.open(self,creator_mods,kind)
 var session_mode:=0 # 0 Playroom, 1 GTA Hero, 2 Physical Homer, 3 Animator, 4 Skate 3, 5 Sandbox Player
-const SESSION_NAMES=["Playroom","Retired","Physical Homer","Animator","Skate 3","Sandbox Player Mode"]
+const SESSION_NAMES=["Playroom","Retired","Physical Homer","Animator","Skate 3","Sandbox Player Mode","Sandbox"]
 const PlayerMotion=preload("res://scripts/als_port/player_motion.gd")
 const SandboxMeat=preload("res://scripts/hall_of_meat.gd")
 const PlayerVitals=preload("res://scripts/player_vitals.gd")
@@ -45,6 +45,8 @@ var skate
 const Animator=preload("res://scripts/animator.gd")
 var animator
 var map_maker
+var map_graphics=preload("res://scripts/map_graphics.gd").new(self)
+var direct_sandbox=preload("res://scripts/sandbox_game.gd").new(self)
 var map_panel:VBoxContainer
 var native_static_mesh:=false
 var loading_animator_scene:=false
@@ -66,7 +68,7 @@ var combat_pace:=2.0
 const Injuries=preload("res://scripts/homer_injuries.gd")
 var injuries
 const VoxelDamage=preload("res://scripts/voxel_damage.gd")
-const TAXI_MODEL = "res://assets/taxi.glb"
+var vehicle_controls=preload("res://scripts/vehicle_controls.gd").new()
 const TaxiVehicle = preload("res://scripts/taxi_vehicle.gd")
 var runtime
 var sandbox
@@ -90,6 +92,15 @@ var distance := 4.8
 var selected := -1
 var upright_assist_id: int = -1
 var tool := "Grab"
+var revamp_fx=preload("res://scripts/revamp_explosion_fx.gd").new()
+var revamp_tools=preload("res://scripts/playroom_revamp_tools.gd").new()
+var revamp_move_basis:=Basis.IDENTITY
+var revamp_move_offset:=Vector3.ZERO
+var revamp_move_frozen:=false
+var revamp_shake:=0.0
+var revamp_blast_ground:Dictionary={}
+var revamp_blast_radius:=3.0
+var revamp_blast_strength:=40.0
 var follow := true
 var running := true
 var single_step := false
@@ -383,11 +394,11 @@ func _ready() -> void:
 	get_tree().root.set_layout_direction(Window.LAYOUT_DIRECTION_LTR)
 	var startup_begin:int=Time.get_ticks_msec()
 	presentation_settings=PresentationSettings.new()
-	# Euphoria Studio is the default only when no explicit (or legacy) choice exists.
-	# Keep the existing settings implementation and all saved user choices.
+	# Migrate the previous Pastel default once; subsequent user choices persist.
 	var saved_graphics:=ConfigFile.new()
-	if saved_graphics.load(PresentationSettings.PATH)!=OK or (not saved_graphics.has_section_key("preferences","graphics_style") and not saved_graphics.has_section_key("preferences","playroom_look")):
+	if saved_graphics.load(PresentationSettings.PATH)!=OK or (int(saved_graphics.get_value("meta","revamp_style_revision",0))<1 and presentation_settings.style_index()==2):
 		presentation_settings.select_style(PresentationSettings.STUDIO_STYLE)
+		presentation_settings.save()
 	GlassUI.set_blur_enabled(bool(presentation_settings.values.ui_blur))
 	# Schedule the frontend even if a native SDK fails to initialize.
 	if DisplayServer.get_name()=="headless" or "--studio-direct" in OS.get_cmdline_user_args():frontend_active=false
@@ -704,6 +715,8 @@ var wilma_eye_style:String="Homer"
 var wilma_character_text:String=""
 var wilma_rig:Array=[]
 func select_character_model(name:String)->void:
+	if name=="Pauly" or name.begins_with("Pauly/"):name="Fred"
+	if name=="Modern Fred":name="Fred"
 	if name not in ["Homer","Fred","Modern Fred","Wilma","Modern Wilma","ALS","Endorphin"] and not creator_mods.entries.has(name):return
 	selected_model=name;fred_skin.set_enabled(name=="Fred")
 func _load_wilma()->bool:
@@ -730,9 +743,10 @@ func _spawn_homer(at:Vector3 = Vector3.INF, role_internal:String="", body:String
 	var pos:Vector3=_default_spawn_position(agents.size())
 	if at.is_finite(): pos = at + Vector3.UP*0.015
 	var model:String=selected_model
+	if model=="Modern Fred":model="Fred"
 	if role_internal in ["Mutated Homer","Distorted Homer"] and not (creator_mods.entries.has(model) and PhysicalBinding.enabled(creator_mods.entries[model])):model="Homer"
 	var id:int=-1
-	var custom_model:bool=model!="Endorphin" and creator_mods.entries.has(model) and creator_mods.entries[model].type=="character"
+	var custom_model:bool= model!="Endorphin" and creator_mods.entries.has(model) and creator_mods.entries[model].type=="character"
 	var native_fitted:bool=false
 	var bound_model:bool=custom_model and PhysicalBinding.enabled(creator_mods.entries[model])
 	var binding_ref:Dictionary={}
@@ -808,7 +822,10 @@ func _spawn_homer(at:Vector3 = Vector3.INF, role_internal:String="", body:String
 	agents[id]["character_model"]=model
 	if binding_ref.has("modern_centers"):
 		agents[id]["modern_centers"]=binding_ref.modern_centers
+	if binding_ref.has("modern_visual_rig"):
 		agents[id]["modern_visual_rig"]=binding_ref.modern_visual_rig
+	if binding_ref.has("modern_moving_hulls"):
+		agents[id]["modern_moving_hulls"]=binding_ref.modern_moving_hulls
 	if custom_model:
 		agents[id]["native_fitted"]=native_fitted
 		if not creator_mods.attach_character(self,id,model,binding_ref):
@@ -833,7 +850,14 @@ func _spawn_homer(at:Vector3 = Vector3.INF, role_internal:String="", body:String
 	agents[id]["contact_shadow"]=blob
 	agents[id]["foot_shadows"]=[_new_ao_shadow(root,soft_shadow_material),_new_ao_shadow(root,soft_shadow_material)]
 	for foot_shadow in agents[id]["foot_shadows"]:foot_shadow.set_meta("ao_kind","foot")
-	if recovery!=null:recovery.actor_rigs[id]=actor_rig
+	if recovery!=null:
+		if model=="Modern Fred" or (model in ["Homer","Fred"] and body!="Average"):
+			var measured:Dictionary={"rig":actor_rig.duplicate(true)}
+			creator_mods.fit_actor_definition(measured,runtime,id,rig,binding_ref)
+			recovery.actor_rigs[id]=measured.rig
+			if agents[id].get("moving_primitives",false):
+				measured.rig[0].primitive_bind=agents[id].primitive_bind
+		else:recovery.actor_rigs[id]=actor_rig
 	_apply_body_palette(id)
 	runtime.reaction_flags(id,_effective_reaction_flags())
 	runtime.muscle_strength(id,strength_scale)
@@ -852,6 +876,7 @@ func _discard_actor_voxels(nodes:Array) -> void:
 
 func _remove_homer() -> void:
 	if runtime == null or not agents.has(selected): return
+	if map_maker!=null:map_maker.release_actor_pins(selected)
 	if skate!=null and skate.actor==selected:
 		skate.leave(false)
 		if session_mode==4:_set_session(0)
@@ -985,7 +1010,7 @@ func _can_add_prop(extra:int=1)->bool:
 	if props.size()>=MAX_PROPS:return false
 	var count:int=0 if native_static_mesh else static_boxes.size()
 	for b in props:
-		if is_instance_valid(b):count+=_prop_collision_parts(b).size()
+		if is_instance_valid(b):count+=8 if b.get_meta("kind","")=="Spike" else _prop_collision_parts(b).size()
 	return count+extra<=64
 
 const Construction=preload("res://scripts/construction_catalog.gd")
@@ -997,13 +1022,16 @@ func _spawn_prop(kind:String,at:Vector3=Vector3.INF) -> void:
 	if not _can_add_prop(Construction.count_for(kind)):
 		_set_status("Prop limit reached")
 		return
-	if kind in ["Taxi","Police cruiser"]:
-		_spawn_taxi(at,kind=="Police cruiser")
+	if kind in ["Taxi","Police cruiser","Civic sedan","Utility wagon","Road sedan","Sport coupe","Off-road SUV"]:
+		_spawn_taxi(at,kind=="Police cruiser",kind)
 		return
 	var size := Vector3(0.65,0.65,0.65)
 	var mass := 12.0
 	var color := Color(0.30,0.57,0.78)
 	match kind:
+		"Mine": size=Vector3(.38,.09,.38);mass=2.0;color=Color(.25,.32,.18)
+		"Banana peel": size=Vector3(.34,.035,.34);mass=.15;color=Color(.95,.8,.12)
+		"Traffic cone": size=Vector3(.47,.47,.47);mass=.8;color=Color("#ff6615")
 		"Ball": size = Vector3.ONE*0.5; mass = 2.0; color = Color(0.8,0.2,0.18)
 		"Crate": size = Vector3.ONE*0.65; mass = 16.0; color = Color(0.69,0.46,0.25)
 		"Barrel": size = Vector3(0.58,0.88,0.58); mass = 30.0; color = Color(0.24,0.4,0.65)
@@ -1039,6 +1067,7 @@ func _spawn_prop(kind:String,at:Vector3=Vector3.INF) -> void:
 	if Construction.is_dynamic(kind):
 		b.set_meta("bounded_prop",true);b.linear_damp=0.45;b.angular_damp=0.75
 	var surface:=PhysicsMaterial.new();surface.friction=1.0;surface.rough=true
+	if kind=="Banana peel":surface.friction=.02;surface.rough=false
 	b.physics_material_override=surface
 	b.continuous_cd = true
 	b.position = at+Vector3.UP*(size.y*0.5+0.02) if at.is_finite() else (picked_floor if has_floor_point else Vector3(target.x,0,target.z)) + Vector3(0.8,0.7+size.y*0.5,0)
@@ -1050,7 +1079,7 @@ func _spawn_prop(kind:String,at:Vector3=Vector3.INF) -> void:
 	if kind in ["Ball","Wrecking ball","Small ball","Large ball"]:
 		var sphere := SphereShape3D.new(); sphere.radius = size.x*0.5; c.shape = sphere
 		var sm := SphereMesh.new(); sm.radius = sphere.radius; sm.height = size.x; sm.radial_segments = 20; sm.rings = 10; mi.mesh = sm
-	elif kind in ["Barrel","Traffic barrel","Tire","Steering wheel prop","Turbine housing","Jet nozzle"]:
+	elif kind in ["Mine","Barrel","Traffic barrel","Tire","Steering wheel prop","Turbine housing","Jet nozzle"]:
 		var cylinder := CylinderShape3D.new(); cylinder.radius = size.x*0.5; cylinder.height = size.y; c.shape = cylinder
 		var cm := CylinderMesh.new(); cm.top_radius = cylinder.radius; cm.bottom_radius = cylinder.radius; cm.height = size.y; cm.radial_segments = 20; mi.mesh = cm
 	else:
@@ -1059,6 +1088,20 @@ func _spawn_prop(kind:String,at:Vector3=Vector3.INF) -> void:
 	b.add_child(c)
 	mi.material_override = _material(color)
 	b.add_child(mi)
+	if kind=="Banana peel":
+		mi.mesh=preload("res://scripts/physical_props.gd").peel();mi.material_override=null;mi.position.y=-size.y*.5
+	if kind=="Traffic cone":
+		mi.mesh=preload("res://scripts/physical_props.gd").cone();mi.material_override=null
+		# Four tilted wall sections leave the base open for a character's head.
+		b.remove_child(c);c.queue_free()
+		var cone_sections:Array=[]
+		for side in range(4):
+			var turn:=Basis(Vector3.UP,side*PI*.5)
+			var local:=Transform3D(turn*Basis(Vector3.RIGHT,-.29),turn*Vector3(0,0,.105))
+			var wall:=CollisionShape3D.new();var shape:=BoxShape3D.new();shape.size=Vector3(.29,.46,.018)
+			wall.shape=shape;wall.transform=local;b.add_child(wall)
+			cone_sections.append([local,shape.size*.5])
+		b.set_meta("cone_sections",cone_sections)
 	if kind=="Steering wheel prop":
 		var rim:=TorusMesh.new();rim.inner_radius=0.145;rim.outer_radius=0.19;mi.mesh=rim
 		for angle in [0.0,TAU/3.0,TAU*2.0/3.0]:
@@ -1079,12 +1122,12 @@ func _spawn_prop(kind:String,at:Vector3=Vector3.INF) -> void:
 	if sandbox!=null:sandbox.undo_stack.append(["prop",b])
 	_set_status("Spawned "+kind)
 
-func _spawn_taxi(at:Vector3=Vector3.INF,police:bool=false) -> void:
+func _spawn_taxi(at:Vector3=Vector3.INF,police:bool=false,variant:String="Taxi") -> void:
 	if not _can_add_prop(5):
 		_set_status("Prop / native collider limit reached");return
 	var count:=0
 	for p in props:
-		if is_instance_valid(p) and p.get_meta("kind", "")=="Taxi":count+=1
+		if is_instance_valid(p) and p is TaxiVehicle:count+=1
 	if count>=4:
 		_set_status("Taxi limit: 4");return
 	var b:=TaxiVehicle.new()
@@ -1096,14 +1139,15 @@ func _spawn_taxi(at:Vector3=Vector3.INF,police:bool=false) -> void:
 	# along the street; the visual and physical wheels share the same axes.
 	b.position=location+Vector3.UP*0.90
 	add_child(b)
-	b.setup(load(TAXI_MODEL) as PackedScene)
+	b.setup(null)
 	if police:b.make_police()
+	elif variant not in ["Taxi","Road sedan"]:b.make_variant(variant)
 	props.append(b)
 	_attach_prop_shadow(b)
 	if sandbox!=null:sandbox.undo_stack.append(["prop",b])
 	if not taxi_drive:taxi=b
 	_sync_boxes()
-	_set_status("Taxi spawned: four-wheel suspension, steering and traction. K / Taxi to drive.")
+	_set_status("Vehicle spawned: "+str(b.get_meta("vehicle_variant"))+" • E to drive.")
 
 func _attach_prop_shadow(body:RigidBody3D)->void:
 	var shade:=_new_ao_shadow(body,block_shadow_material)
@@ -1141,6 +1185,8 @@ func _prop_ao_tick(delta:float)->void:
 		_ao_supported(shade,true)
 
 func _clear_props() -> void:
+	if map_maker!=null:map_maker.release_pins()
+	revamp_tools.clear()
 	if body_parts_tool!=null:body_parts_tool.clear()
 	if taxi_drive and taxi_player_health>=0.0:
 		taxi_drive=false;_restore_taxi_player()
@@ -1315,8 +1361,9 @@ func _sync_boxes() -> void:
 		if not p.freeze and bool(p.get_meta("bounded_prop",false)):
 			velocity=velocity.limit_length(7.0);angular=angular.limit_length(6.0)
 		var cached:Dictionary=prop_box_packets.get(key,{})
+		var spike_mask:int=map_maker.spike_collision_mask(p) if map_maker!=null and p.get_meta("kind","")=="Spike" else 0
 		# Taxi collision sections can change, so always evaluate them.
-		if cached.is_empty() or p is TaxiVehicle or cached["transform"]!=body_transform or cached["velocity"]!=velocity or cached["angular"]!=angular or cached["half"]!=p.get_meta("half",Vector3.ZERO):
+		if cached.is_empty() or p is TaxiVehicle or cached.get("spike_mask",0)!=spike_mask or cached["transform"]!=body_transform or cached["velocity"]!=velocity or cached["angular"]!=angular or cached["half"]!=p.get_meta("half",Vector3.ZERO):
 			var pd:=PackedFloat32Array();var ps:=PackedFloat32Array();var pk:=PackedFloat32Array()
 			for section in _prop_collision_parts(p):
 				var t:Transform3D=section[0]
@@ -1324,7 +1371,7 @@ func _sync_boxes() -> void:
 				_append_box(pd,t,section[1],v)
 				ps.append_array(PackedFloat32Array([angular.x,-angular.z,angular.y]))
 				pk.append(0.0 if p.get_meta("kind", "")=="Taxi" else 1.0)
-			cached={"transform":body_transform,"velocity":velocity,"angular":angular,"half":p.get_meta("half",Vector3.ZERO),"data":pd,"spins":ps,"kinds":pk}
+			cached={"spike_mask":spike_mask,"transform":body_transform,"velocity":velocity,"angular":angular,"half":p.get_meta("half",Vector3.ZERO),"data":pd,"spins":ps,"kinds":pk}
 		if data.size()+cached["data"].size()>64*13:continue
 		live_packets[key]=cached
 		data.append_array(cached["data"]);spins.append_array(cached["spins"]);kinds.append_array(cached["kinds"])
@@ -1360,6 +1407,20 @@ func _sync_boxes() -> void:
 		box_cache=data;box_cache_spins=spins;box_cache_kinds=kinds;box_cache_mass=masses;box_cache_count=data.size()
 
 func _prop_collision_parts(p:RigidBody3D)->Array:
+	if p.has_meta("cone_sections"):
+		var sections:Array=[]
+		for spec in p.get_meta("cone_sections"):sections.append([p.global_transform*spec[0],spec[1]])
+		return sections
+	if p.get_meta("kind", "")=="Spike":
+		var half:Vector3=p.get_meta("half")
+		var sections:Array=[]
+		var mask:int=map_maker.spike_collision_mask(p) if map_maker!=null else 0
+		for i in range(8):
+			if mask&(1<<i):continue
+			var fraction:float=(float(i)+.5)/8.0
+			var width:float=1.0-fraction
+			sections.append([p.global_transform*Transform3D(Basis.IDENTITY,Vector3(0,-half.y+2.0*half.y*fraction,0)),Vector3(half.x*width,half.y/8.0,half.z*width)])
+		return sections
 	if p is TaxiVehicle:
 		var sections:Array=[]
 		for spec in p.collision_parts():
@@ -1381,6 +1442,10 @@ func _append_box(data:PackedFloat32Array,t:Transform3D,half:Vector3,vel:Vector3)
 	data.append_array(PackedFloat32Array([p.x,-p.z,p.y,q.x,q.y,q.z,q.w,half.x,half.y,half.z,vel.x,-vel.z,vel.y]))
 
 func _player_upright_assist()->void:
+	if presentation_settings!=null and revamp_tools.flying and session_mode==2 and player_mode:
+		var motion:Vector2=(stick+touch_stick+Vector2(float(PCBindings.down("right"))-float(PCBindings.down("left")),float(PCBindings.down("forward"))-float(PCBindings.down("back")))).limit_length(1.0)
+		var vertical:float=float(PCBindings.down("jump") or "Jump" in control_touches.values())-float(PCBindings.down("crouch") or "Crouch" in control_touches.values())
+		revamp_tools.anchor(self,1.0/60.0,motion,vertical);return
 	# Low-gain native stabilization only during eligible physical player locomotion.
 	# It is released before the native step whenever a fall, grab, hazard or combat owns the actor.
 	var id:int=sandbox.hero if sandbox!=null and player_mode and session_mode==2 else -1
@@ -1438,14 +1503,22 @@ func _platform_traction()->void:
 			runtime.impulse(id,part,at,impulse)
 			if body!=null and not body.freeze:body.apply_impulse(-impulse,point-body.global_position)
 
+func _survival_group(id:int)->int:
+	if not agents.has(id) or float(agents[id].get("health",0.0))<=0.0:return 0
+	var team:int=int(agents[id].get("team",0))
+	if team>0:return team+1
+	var role:String=str(sandbox.roles.get(id,"Homer")) if sandbox!=null else "Homer"
+	return 1 if role in ["Homer","Fred","Wilma","Civilian","Neutral"] else 0
+
 func _sync_native_network()->void:
 	# Always execute after all gameplay controllers and before native stepping.
 	# The SDK independently preempts its network for native tasks/leashes/shot.
-	var weak:bool=bool(presentation_settings.values.get("network_weak_brace",false)) and runtime.has_method("weak_brace_support") and runtime.weak_brace_support()
-	var enabled:bool=(weak or bool(awareness_options.get("native_network",true))) and _delirium_awareness_active()
-	if awareness_controller!=null:awareness_controller.native_network=weak or bool(awareness_options.get("native_network",true))
+	var weak:bool=runtime.has_method("weak_brace_support") and runtime.weak_brace_support()
+	var enabled:bool=true
+	if awareness_controller!=null:awareness_controller.native_network=true
 	for id in agents:
 		if float(agents[id]["health"])<=0.0 or runtime.is_dead(id):
+			if runtime.has_method("social_policy"):runtime.social_policy(id,0)
 			var transitioning:bool=sandbox!=null and sandbox.brain.fatal_motion.has(id)
 			runtime.native_hazard(id,0,0);runtime.network_enable(id,0)
 			runtime.network_lock(id,0 if transitioning else 1)
@@ -1471,15 +1544,15 @@ func _sync_native_network()->void:
 		# Repeated enable is avoided in the bridge: only change when required.
 		# PSAnimateStable treats the native network's external lock as a hard lock.
 		# Temporarily disable autonomous decisions instead, leaving physical reactions intact.
-		var manual_pose:bool=(player_motion!=null and player_motion.physical_actor==id and player_motion.pose_applied) or (sandbox!=null and sandbox.brain.custom_rise.has(id))
+		var manual_pose:bool=(player_motion!=null and player_motion.physical_actor==id and player_motion.pose_applied) or (sandbox!=null and sandbox.brain.custom_rise.has(id)) or (recovery!=null and recovery.rising(id))
 		var actor_network:bool=enabled and not ((fighter_animation and foreign) or manual_pose)
-		var automatic:bool=actor_network and sdk_native_hazards and auto_hazard and bool(awareness_options.get("awareness",true))
-		var brace_mode:int=int(hazard_brace and (extra_flags&128)!=0)
+		var automatic:bool=actor_network
+		if runtime.has_method("social_policy"):runtime.social_policy(id,_survival_group(id) if automatic and not foreign and not manual_pose and drag_id!=id else 0)
+		var brace_mode:int=1
 		var character_packet:Dictionary=awareness_controller.character_packet(id) if automatic and not foreign and awareness_controller!=null else {}
 		if weak:
-			# Release the weak task (and its borrowed balance options) when
-			# the short live-hazard grace ends, without disabling other layers.
-			brace_mode=2 if brace_mode!=0 and automatic and not foreign and awareness_controller!=null and (not character_packet.is_empty() or awareness_controller.weak_brace_allowed(id)) else 0
+			# Native GTA IV WEAK brace; the SDK owns hazard timing and release.
+			brace_mode=2
 		runtime.native_hazard(id,int(automatic),brace_mode)
 		runtime.network_enable(id,int(actor_network))
 		runtime.network_lock(id,0 if fighter_animation or manual_pose else int(foreign or not enabled))
@@ -1550,9 +1623,18 @@ func _sync_native_network()->void:
 
 func _physics_process(delta:float) -> void:
 	if is_instance_valid(creator_studio):return
-	if lan!=null and lan.is_client() and not lan.skate_room:lan.client_tick(delta);return
+	if lan!=null and lan.is_client() and not lan.skate_room:
+		if catalog!=null:catalog.tick()
+		if session_mode==6 and lan.world_ready and not frontend_active:direct_sandbox.physics(delta)
+		lan.client_tick(delta);return
 	if frontend_active:return
-	if catalog!=null:catalog.tick()
+	if session_mode==6 and running:direct_sandbox.physics(delta)
+	if lan!=null:lan.process_world_commands()
+	if catalog!=null:
+		catalog.tick()
+		catalog.accessories.tick(delta)
+	revamp_tools.tick(self,delta)
+	revamp_fx.tick(delta)
 	if queued_pointer:
 		queued_pointer = false
 		_pick_pointer(queued_ray_origin,queued_ray_direction)
@@ -1584,8 +1666,12 @@ func _physics_process(delta:float) -> void:
 		if fire_system!=null and running:fire_system.step(delta);fire_system.render()
 		return
 	if is_instance_valid(drag_prop):
-		var force: Vector3 = ((drag_goal-drag_prop.global_position)*grab_spring-drag_prop.linear_velocity*grab_damping)*drag_prop.mass
-		drag_prop.apply_central_force(force.limit_length(drag_prop.mass*grab_max))
+		if tool=="Move":
+			drag_prop.global_transform=Transform3D(revamp_move_basis,drag_goal+revamp_move_offset)
+			drag_prop.linear_velocity=Vector3.ZERO;drag_prop.angular_velocity=Vector3.ZERO;box_cache_count=-1
+		else:
+			var force: Vector3 = ((drag_goal-drag_prop.global_position)*grab_spring-drag_prop.linear_velocity*grab_damping)*drag_prop.mass
+			drag_prop.apply_central_force(force.limit_length(1600.0 if session_mode==6 else drag_prop.mass*grab_max))
 		if sandbox!=null:sandbox.brain.cortex.perception.mark(drag_prop,sandbox.hero,"drag")
 	if not running and not single_step: return
 	if not sdk_animals.is_empty() and not _native_mass_supported():_sdk_prop_feedback()
@@ -1600,10 +1686,12 @@ func _physics_process(delta:float) -> void:
 		if session_mode==4 and skate!=null:skate.tick(1.0/60.0)
 		if not props.is_empty() or box_cache_count!=(0 if native_static_mesh else static_boxes.size()*13):_sync_boxes()
 		if fire_system!=null:fire_system.gameplay(1.0/60.0)
+		_slippery_props_tick(1.0/60.0)
 		if selected >= 0:
 			var keyboard := Vector2(float(PCBindings.down("right"))-float(PCBindings.down("left")),float(PCBindings.down("forward"))-float(PCBindings.down("back")))
 			var move := Vector2.ZERO if (sandbox!=null and sandbox.brain.cortex.active()) or _expanded_spawn_active() or (is_instance_valid(mobile_hud) and mobile_hud.editing) or (is_instance_valid(gesture_wheel) and gesture_wheel.visible) else (keyboard+stick+touch_stick).limit_length(1.0)
 			if session_mode==4 and skate!=null and skate.active:pass
+			elif session_mode==6:pass
 			elif free_move:
 				# Camera translation is handled once per real-time process frame, even while paused.
 				if player_mode and sandbox!=null:sandbox.tick(1.0/60.0,Vector2.ZERO)
@@ -1639,11 +1727,11 @@ func _physics_process(delta:float) -> void:
 					continue
 				if _awareness_busy(id) or (sandbox!=null and sandbox.brain.custom_rise.has(id)):continue
 				if player_motion!=null and player_motion.physical_actor==id and player_motion.pose_applied:continue
-				if not player_mode and recovery.active(id) and not recovery.rising(id) and (id!=selected or taxi_drive or free_move):recovery.cancel(id)
+				if not player_mode and recovery.active(id) and not recovery.rising(id) and not agents[id].get("animated_npc",false) and (id!=selected or taxi_drive or free_move):recovery.cancel(id)
 				if not player_mode:recovery.action_tick(id,1.0/60.0)
 				var pose_override: PackedFloat32Array = PackedFloat32Array()
 				# Original clip playback owns recovery. Morpheme is advisory only.
-				var result_recovery: String = recovery.tick(id,1.0/60.0,auto_recovery and (injuries==null or injuries.mobility(id)>0.0) and (injuries==null or not injuries.enabled or not injuries._ai(id) or injuries.uses_animated_rise(id)) and (agents[id].get("body","Average")=="Average" or monsters.humanoids.has(id)) and float(agents[id]["health"])>0.0 and (monsters.humanoids.has(id) or not (_delirium_awareness_active() and awareness_controller.supported(id))),drag_id==id,pose_override)
+				var result_recovery: String = recovery.tick(id,1.0/60.0,auto_recovery and (injuries==null or injuries.mobility(id)>0.0) and (injuries==null or not injuries.enabled or not injuries._ai(id) or injuries.uses_animated_rise(id)) and float(agents[id]["health"])>0.0 and (monsters.humanoids.has(id) or not (_delirium_awareness_active() and awareness_controller.supported(id))),drag_id==id,pose_override)
 				if result_recovery != "": _set_status("Homer %d: %s" % [id,result_recovery])
 		_freefall_tick(1.0/60.0)
 		_hazard_tick(1.0/60.0)
@@ -1662,6 +1750,8 @@ func _physics_process(delta:float) -> void:
 		if sandbox!=null:sandbox.brain.cortex.perception.before_step()
 		if impact_response!=null:impact_response.before_step(1.0/60.0)
 		var native_start:=Time.get_ticks_usec()
+		_tick_revamp_blast(1.0/60.0)
+		_sync_primitive_poses()
 		var result: int = runtime.step()
 		native_us+=Time.get_ticks_usec()-native_start
 		if impact_response!=null:impact_response.after_step(1.0/60.0)
@@ -1699,7 +1789,7 @@ func _update_actor_lod()->void:
 	if cam==null or now<lod_next:return
 	lod_next=now+0.18
 	var mobile:=OS.has_feature("mobile")
-	var crowded:=agents.size()>=(4 if mobile else 8)
+	var crowded:=agents.size()>=(4 if mobile else (2 if presentation_settings.pc_performance_enabled() else 8))
 	var eye:Vector3=cam.global_position
 	var forward:Vector3=-cam.global_basis.z
 	for id in agents:
@@ -1721,7 +1811,7 @@ func _update_actor_lod()->void:
 
 func _wants_mouse_capture()->bool:
 	if sandbox!=null and sandbox.brain.cortex.active():return false
-	return not OS.has_feature("mobile") and not DisplayServer.get_name()=="headless" and session_mode==5 and player_mode and not sandbox_free_cursor and not frontend_active and not frontend_input_blocked and not dock_visible and not (drawn_ui!=null and drawn_ui.enabled() and (drawn_ui.menu_open or drawn_ui.tool_tuning_open())) and not (gesture_wheel!=null and gesture_wheel.visible) and not (is_instance_valid(mobile_hud) and mobile_hud.editing) and not (is_instance_valid(player_vitals) and player_vitals.death_active)
+	return direct_sandbox.capture() if session_mode==6 else not OS.has_feature("mobile") and not DisplayServer.get_name()=="headless" and session_mode==5 and player_mode and not sandbox_free_cursor and not frontend_active and not frontend_input_blocked and not dock_visible and not (drawn_ui!=null and drawn_ui.enabled() and (drawn_ui.menu_open or drawn_ui.tool_tuning_open())) and not (gesture_wheel!=null and gesture_wheel.visible) and not (is_instance_valid(mobile_hud) and mobile_hud.editing) and not (is_instance_valid(player_vitals) and player_vitals.death_active)
 func _sync_sandbox_mouse()->void:
 	if OS.has_feature("mobile"):return
 	if _wants_mouse_capture():
@@ -1734,7 +1824,7 @@ func _rotation_tick(dt:float)->void:
 	var experimental:bool=drawn_ui!=null and drawn_ui.enabled() and session_mode==0
 	var k:float=clampf(ui_root.size.y/720.0,0.55,1.4)
 	rotation_pad.configure_exact(experimental,k*0.70 if experimental else 1.0)
-	rotation_pad.visible=session_mode==0 and not frontend_active and not ui_hidden and not _expanded_spawn_active() and (experimental or (free_move and (placing or held)))
+	rotation_pad.visible=OS.has_feature("mobile") and session_mode==0 and not frontend_active and not ui_hidden and not _expanded_spawn_active() and (experimental or (free_move and (placing or held)))
 	var base_position:=Vector2(ui_root.size.x-354*k,ui_root.size.y-284*k) if experimental else Vector2(maxf(90,ui_root.size.x-160),maxf(80,ui_root.size.y-230))
 	var requested:float=clampf(float(presentation_settings.values.get("touch_size",50.0))/50.0,0.02,2.0)
 	var offset:Vector2=ui_root.size-base_position
@@ -1742,8 +1832,12 @@ func _rotation_tick(dt:float)->void:
 	var factor:float=minf(requested,maxf(1.0,fit))
 	rotation_pad.scale=Vector2.ONE*factor
 	rotation_pad.position=ui_root.size-offset*factor
-	if not rotation_pad.visible:rotation_pad.clear();return
-	var axis:Vector3=rotation_pad.world_axis(cam)
+	var axis:=Vector3.ZERO
+	if OS.has_feature("mobile"):
+		if not rotation_pad.visible:rotation_pad.clear();return
+		axis=rotation_pad.world_axis(cam)
+	elif session_mode==0 and not frontend_active and not ui_hidden and not _expanded_spawn_active() and not (get_viewport().gui_get_focus_owner() is LineEdit):
+		axis=Vector3.UP*(float(PCBindings.down("room_rotate_right"))-float(PCBindings.down("room_rotate_left")))+cam.global_basis.x*(float(PCBindings.down("room_rotate_up"))-float(PCBindings.down("room_rotate_down")))
 	if axis.length_squared()<0.001:return
 	if placing:
 		catalog.preview.global_basis=(Basis(axis.normalized(),axis.length()*dt*2.1)*catalog.preview.global_basis).orthonormalized();return
@@ -1768,7 +1862,7 @@ func _process(delta:float) -> void:
 	_sync_sandbox_mouse()
 	_rotation_tick(delta)
 	MusicManager.set_context(frontend_active)
-	if skate!=null and session_mode!=5:skate.background_tick()
+	if skate!=null and session_mode not in [5,6]:skate.background_tick()
 	if mechanisms!=null and is_instance_valid(mechanisms.touch_bar):mechanisms.touch_bar.visible=player_mode and not frontend_active and not dock_visible and not ui_hidden and not (lan!=null and (lan.ready_for_clients or lan.world_ready))
 	if frontend_active:
 		camera_slide=Vector2.ZERO;freecam_velocity=Vector3.ZERO;return
@@ -1806,6 +1900,9 @@ func _process(delta:float) -> void:
 	else:
 		_update_camera()
 		if session_mode==3 and animator!=null:animator.camera_tick()
+	if revamp_shake>0.001 and cam!=null:
+		cam.global_position+=cam.global_basis*Vector3(randf_range(-1,1),randf_range(-1,1),0)*revamp_shake
+		revamp_shake=maxf(0.0,revamp_shake-delta*.9)
 	_update_floating_weapon(delta)
 	if _holding():_refresh_grab_target()
 	if sandbox!=null:
@@ -1819,7 +1916,7 @@ func _process(delta:float) -> void:
 		dock_state.text = "%s %d · %s" % [str(agents[selected].get("role","Homer")),selected, "getting up" if recovery != null and recovery.rising(selected) else ("animated movement" if recovery != null and recovery.active(selected) else ("fallen" if runtime.is_fallen(selected) else ("balancing" if runtime.is_balancing(selected) else "active")))]
 	if pause_button != null and refresh_stats: pause_button.text = "Pause" if running else "Resume"
 	if mobile_pause_button!=null and refresh_stats:mobile_pause_button.text="Ⅱ" if running else "▶"
-	if mobile_hud!=null and mobile_hud.visible:
+	if mobile_hud!=null and mobile_hud.visible and session_mode!=6:
 		var melee:bool=sandbox!=null and sandbox.equipped=="Fists" and sandbox.fighter_loadout not in ["Fighter","Sheriff"]
 		var label:String=sandbox.fighter_loadout.to_upper() if melee else (str(runtime.weapon_name(weapon_idx)).to_upper().trim_prefix("WEAPON_").left(10) if sandbox!=null and sandbox.equipped=="Gun" and weapon_idx>=0 else str(sandbox.equipped).to_upper() if sandbox!=null else "WEAPONS")
 		var remaining:float=player_motion.getup_remaining() if session_mode==5 else 0.0
@@ -1835,7 +1932,7 @@ func _process(delta:float) -> void:
 	if refresh_stats and mobile_stats!=null and mobile_stats.visible:
 		mobile_stats.text=agent_label.text if not player_mode else ("%s  •  %s" % [sandbox_state.text,agent_label.text] if sandbox!=null else agent_label.text)
 	if taxi_drive and is_instance_valid(taxi):
-		var taxi_text:String="Taxi %.0f km/h • %s"%[taxi.linear_velocity.length()*3.6,"Hold active" if taxi_holds.has(selected) else "Hold: off"]
+		var taxi_text:String="Vehicle %.0f km/h • %d RPM • gear %d"%[taxi.linear_velocity.length()*3.6,roundi(taxi.rpm),taxi.gear]
 		if mobile_stats!=null and mobile_stats.visible:mobile_stats.text=taxi_text
 		if agent_label!=null:agent_label.text=taxi_text
 	inspect_clock += delta
@@ -1850,6 +1947,8 @@ func _camera_focus_actor()->int:
 
 func _update_camera() -> void:
 	if cam == null: return
+	if session_mode==6 and direct_sandbox.enabled:
+		direct_sandbox.camera(get_process_delta_time());return
 	if sandbox!=null and sandbox.player_tools.eye_camera():
 		if session_mode==5:cam.fov=maxf(base_camera_fov,70.0);fp_fov_override=true
 		return
@@ -1871,11 +1970,13 @@ func _expanded_spawn_active()->bool:
 	return catalog!=null and catalog.expanded and is_instance_valid(drawer) and drawer.visible and drawer_tabs.current_tab==tab_index.get("Spawn",-1)
 
 func _unhandled_input(event:InputEvent) -> void:
+	if session_mode==6:return
 	if sandbox!=null and sandbox.brain.cortex.active():return
 	if _expanded_spawn_active():return
 	if frontend_active or frontend_input_blocked or (lan!=null and lan.is_client()) or (is_instance_valid(player_vitals) and player_vitals.death_active):return
 	if session_mode==4 and skate!=null and event is InputEventKey and skate.key(event):return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if session_mode==0 and PCBindings.resolve("Playroom",event)=="room_freeze":_freeze_target(true);return
 		if player_mode and sandbox!=null and not free_move and not taxi_drive:
 			if session_mode==2 and sandbox.equipped=="Fists":
 				var punch:String=PCBindings.resolve("Physical fighter",event)
@@ -1993,11 +2094,12 @@ func _desktop_owned_input(event:InputEvent)->bool:
 	return false
 
 func _holding()->bool:
-	return animal_drag_id>=0 or drag_id>=0 or is_instance_valid(drag_prop) or (session_mode==3 and animator!=null and animator.dragging) or (map_maker!=null and map_maker.dragging)
+	return revamp_tools.holding() or animal_drag_id>=0 or drag_id>=0 or is_instance_valid(drag_prop) or (session_mode==3 and animator!=null and animator.dragging) or (map_maker!=null and map_maker.dragging)
 func _refresh_grab_target()->void:
 	if cam==null or not _holding():return
-	var vp:Vector2=Vector2(render_view.size)*0.5 if sandbox!=null and sandbox.player_tools.equipped() else _view_point(pointer)
+	var vp:Vector2=Vector2(render_view.size)*0.5 if session_mode==6 or (sandbox!=null and sandbox.player_tools.equipped()) else _view_point(pointer)
 	drag_goal=cam.project_ray_origin(vp)+cam.project_ray_normal(vp)*drag_depth
+	if revamp_tools.holding():revamp_tools.drag(self)
 	if map_maker!=null and map_maker.dragging:map_maker.drag_to(drag_goal)
 	elif session_mode==3 and animator!=null and animator.dragging:animator.drag_to(drag_goal)
 func _orbit_touch(relative:Vector2)->void:
@@ -2071,6 +2173,7 @@ func _open_weapon_wheel()->void:
 		if weapon_name.to_upper().trim_prefix("WEAPON_") in SandboxWeaponFX.SUPPORTED:guns.append([weapon_name.trim_prefix("WEAPON_").capitalize(),"Gun:"+str(i)])
 	gesture_wheel.open_weapons({"Guns":guns})
 func _select_wheel_weapon(key:String)->void:
+	if session_mode==6:direct_sandbox.select_weapon(key);return
 	if not player_mode or not sandbox._alive(sandbox.hero):return
 	if key.begins_with("Gun:"):
 		var index:int=int(key.trim_prefix("Gun:"))
@@ -2082,7 +2185,7 @@ func _select_wheel_weapon(key:String)->void:
 	sandbox.brain.finish(sandbox.hero);sandbox.holster_player_weapons();sandbox.fighter_loadout="Fighter"
 	_sandbox_tool("Hero melee" if key=="Fists" else "Grab" if key=="Physgun" else "Complex Mechanisms")
 func _open_sandbox_touch_editor()->void:
-	if not player_mode or not is_instance_valid(mobile_hud):return
+	if (not player_mode and session_mode!=6) or not is_instance_valid(mobile_hud):return
 	_cancel_physical_controls();_end_pointer();mouse_down=false;orbit_mouse=false
 	control_touches.clear();view_touches.clear();move_touch=-1;touch_stick=Vector2.ZERO
 	mobile_controls_enabled=true;touch_seen=true;dock_visible=false;_update_layout();mobile_hud.show();mobile_hud.begin_edit()
@@ -2106,7 +2209,7 @@ func _touch_action(name:String)->void:
 		"Gestures": _open_gesture_wheel()
 		"PoseWheel": _open_pose_wheel()
 		"HoldPose": player_motion.set_pose_held(true)
-		"Flight": player_motion.toggle_flight()
+		"Flight": _toggle_physical_flight()
 		"Ragdoll":
 			if session_mode==5:player_motion.request_physical(false)
 		"ActiveRagdoll":
@@ -2160,6 +2263,9 @@ func _input(event:InputEvent)->void:
 	if is_instance_valid(creator_studio):return
 	if frontend_active or frontend_input_blocked:return
 	if lan!=null and lan.mode_panel_contains(event):return
+	if session_mode==6:
+		if direct_sandbox.input(event):get_viewport().set_input_as_handled();return
+		if (event is InputEventScreenTouch or event is InputEventScreenDrag) and not direct_sandbox.menu_open():return
 	if catalog!=null and catalog.strip_input(event):get_viewport().set_input_as_handled();return
 	if drawn_ui!=null and drawn_ui.strip_input(event):get_viewport().set_input_as_handled();return
 	if is_instance_valid(rotation_pad) and rotation_pad.consume(event):get_viewport().set_input_as_handled();return
@@ -2192,7 +2298,9 @@ func _input(event:InputEvent)->void:
 		_open_main_menu();get_viewport().set_input_as_handled();return
 	if is_instance_valid(player_vitals) and is_instance_valid(player_vitals.lan_button) and player_vitals.lan_button.is_visible_in_tree() and (event is InputEventMouseButton or event is InputEventScreenTouch) and player_vitals.lan_button.get_global_rect().has_point(event.position):return
 	if is_instance_valid(player_vitals) and player_vitals.death_active:return
-	if lan!=null and lan.is_client() and not lan.skate_room and lan.client_event(event):get_viewport().set_input_as_handled();return
+	if lan!=null and lan.is_client() and not lan.skate_room:
+		if catalog!=null and catalog.input(event):get_viewport().set_input_as_handled();return
+		if lan.client_event(event):get_viewport().set_input_as_handled();return
 	# Release a held pose even if a modal menu intercepts the input.
 	if session_mode==5 and player_motion!=null and event is InputEventKey and not event.pressed and PCBindings._base(PCBindings.event_code(event))==PCBindings._base(PCBindings.bindings["pose_hold"]):
 		player_motion.set_pose_held(false)
@@ -2264,7 +2372,7 @@ func _input(event:InputEvent)->void:
 			if not _inside_view(event.position):return
 			view_touches[id]={"pos":event.position,"start":event.position,"moved":false}
 			# Any new thumb may acquire the grab; another thumb never cancels a pending pick.
-			if tool=="Grab" and not (sandbox!=null and sandbox.player_tools.equipped()) and not _holding() and pending_touch<0 and not queued_pointer:
+			if tool in ["Grab","Move","Rope","Resize"] and not (sandbox!=null and sandbox.player_tools.equipped()) and not _holding() and pending_touch<0 and not queued_pointer:
 				_begin_pointer(event.position)
 				pending_touch=id if queued_pointer else -1
 			get_viewport().set_input_as_handled()
@@ -2288,8 +2396,9 @@ func _input(event:InputEvent)->void:
 			var state:Dictionary=view_touches[id]
 			view_touches.erase(id)
 			if id==grab_touch or id==pending_touch:
+				pointer=event.position
 				_end_pointer()
-			elif not bool(state["moved"]) and event.position.distance_to(state["start"])<=7.0 and not _holding() and tool not in ["Grab","Camera"] and not event.canceled and _inside_view(event.position):
+			elif not bool(state["moved"]) and event.position.distance_to(state["start"])<=7.0 and not _holding() and tool not in ["Grab","Move","Camera"] and not event.canceled and _inside_view(event.position):
 				_begin_pointer(event.position)
 				if queued_pointer:release_after_pick=true
 			get_viewport().set_input_as_handled()
@@ -2362,13 +2471,13 @@ func _pick_pointer(from:Vector3,direction:Vector3) -> void:
 	if map_maker!=null and map_maker.pick(from,direction):return
 	if session_mode==3 and animator!=null:
 		animator.pick(from,direction);return
-	var closest := 100.0
+	var closest := 2.0 if session_mode==6 and tool=="Melee" else 100.0
 	var best_id := -1
 	var best_part := -1
 	var point := Vector3.ZERO
 	for id in agents:
 		if player_mode and sandbox!=null and id==sandbox.hero:continue
-		var hit: PackedFloat32Array = runtime.ray_pick(id,from,from+direction*50.0)
+		var hit: PackedFloat32Array = _actor_ray_pick(id,from,from+direction*50.0)
 		if hit.size() == 4:
 			var p := Vector3(hit[1],hit[2],hit[3])
 			var d := from.distance_to(p)
@@ -2378,7 +2487,11 @@ func _pick_pointer(from:Vector3,direction:Vector3) -> void:
 				best_part = int(hit[0])
 				point = p
 	var query := PhysicsRayQueryParameters3D.create(from,from+direction*50.0)
+	if session_mode==6 and direct_sandbox.enabled:query.exclude=[direct_sandbox.player.get_rid()]
 	var object_hit := get_world_3d().direct_space_state.intersect_ray(query)
+	if tool=="Remove" and revamp_tools.delete_balloon(self,from,direction,minf(closest,from.distance_to(object_hit.position) if not object_hit.is_empty() else 50.0)):return
+	if tool in ["Balloon","Rope","Resize"]:
+		revamp_tools.pick(self,from,direction,object_hit,best_id,best_part,point,closest);return
 	if not object_hit.is_empty() and object_hit.collider.has_meta("monster_spider") and from.distance_to(object_hit.position)<closest and tool in ["Remove","Push","Shoot","Melee"]:
 		var spider_id:int=int(object_hit.collider.get_meta("monster_spider"))
 		if tool=="Remove":monsters.remove(spider_id)
@@ -2447,16 +2560,9 @@ func _pick_pointer(from:Vector3,direction:Vector3) -> void:
 	if tool == "Place":
 		if has_floor_point: _spawn_homer(picked_floor)
 		return
-	if tool == "Blast":
+	if tool in ["Blast","Explosion"]:
 		var blast_point: Vector3 = object_hit.get("position",point if best_id >= 0 else from+direction*4.0)
-		for id in agents:
-			_release_taxi_hold(id)
-			if awareness_controller!=null:awareness_controller.interrupt(id)
-			_release_native_authority(id)
-			runtime.blast(id,blast_point,3.0,strength*0.12)
-		for b in props:
-			var d := b.global_position-blast_point
-			if d.length() < 3.0: b.apply_central_impulse(d.normalized()*strength*maxf(0.0,1.0-d.length()/3.0))
+		revamp_explode(blast_point,revamp_blast_radius if tool=="Explosion" else 3.0,revamp_blast_strength if tool=="Explosion" else strength*0.12)
 		return
 	if not object_hit.is_empty() and object_hit["collider"] is RigidBody3D and from.distance_to(object_hit["position"]) < closest:
 		var prop: RigidBody3D = object_hit["collider"]
@@ -2470,13 +2576,17 @@ func _pick_pointer(from:Vector3,direction:Vector3) -> void:
 		elif tool == "Look":
 			if selected >= 0: runtime.look_at(selected,prop.global_position)
 		else:
-			if Construction.anchored(prop):_set_status("Map geometry is anchored; edit it in Map Maker");return
+			if Construction.anchored(prop) and not (tool=="Move" and prop.get_meta("playroom_placed",false)):_set_status("Map geometry is anchored; edit it in Map Maker");return
 			drag_prop = prop
+			if tool=="Move":
+				revamp_move_basis=prop.global_basis;revamp_move_frozen=prop.freeze
+				revamp_move_offset=prop.global_position-object_hit.position
 			grab_prop_local=prop.to_local(object_hit["position"])
 			prop.freeze=false
 			prop.sleeping=false
-			drag_depth = from.distance_to(prop.global_position)
-			drag_goal = prop.global_position
+			drag_depth = from.distance_to(object_hit.position if tool=="Move" else prop.global_position)
+			drag_goal = object_hit.position if tool=="Move" else prop.global_position
+			if tool=="Move":prop.freeze=true
 		return
 	if best_id < 0: return
 	_gta_task_cancel(best_id)
@@ -2486,7 +2596,7 @@ func _pick_pointer(from:Vector3,direction:Vector3) -> void:
 	_release_native_authority(best_id)
 	if sandbox!=null:
 		sandbox.selected_body=best_id;sandbox.selected_part=best_part;sandbox.selected_prop=null
-		if tool=="Grab":sandbox.release_part_pin(best_id,best_part)
+		if tool in ["Grab","Move"]:sandbox.release_part_pin(best_id,best_part)
 		if recovery.frozen.has(best_id):recovery.freeze(best_id,false)
 		if recovery.action_states.has(best_id):recovery.interrupt_action(best_id)
 	if tool == "Look":
@@ -2550,7 +2660,7 @@ func _pick_pointer(from:Vector3,direction:Vector3) -> void:
 		drag_part = best_part
 		drag_depth = closest
 		drag_goal = point
-		drag_is_soft=grab_soft
+		drag_is_soft=session_mode==6 or grab_soft or (map_maker!=null and map_maker.actor_pinned(best_id))
 		grab_smoothed=point
 		var frames:PackedFloat32Array=runtime.part_frames(drag_id)
 		var j:int=drag_part*7
@@ -2558,12 +2668,24 @@ func _pick_pointer(from:Vector3,direction:Vector3) -> void:
 		var q:Quaternion=ZUP*Quaternion(frames[j+3],frames[j+4],frames[j+5],frames[j+6])
 		var center:Vector3=Vector3(frames[j],frames[j+2],-frames[j+1])
 		grab_anchor_local=q.inverse()*(point-center)
+		if tool=="Move":
+			revamp_move_basis=Basis(q);drag_is_soft=true;return
 		if not drag_is_soft:
 			var r:int=runtime.grab(drag_id,drag_part,point,point)
 			if r<0:_end_pointer()
 
 func _step_homer_grab(dt:float)->void:
 	if not agents.has(drag_id):_end_pointer();return
+	if tool=="Move":
+		var f:PackedFloat32Array=runtime.part_frames(drag_id)
+		if f.size()!=147 or drag_part<0 or drag_part>=21:return
+		var q:Quaternion=revamp_move_basis.get_rotation_quaternion()
+		var p:Vector3=drag_goal-q*grab_anchor_local
+		var native_q:Quaternion=ZUP.inverse()*q
+		recovery._write(f,drag_part,Vector3(p.x,-p.z,p.y),native_q)
+		var mask:=PackedFloat32Array();mask.resize(21);mask[drag_part]=1.0
+		runtime.part_pose(drag_id,recovery._state_array(f,PackedFloat32Array(),0.0),mask)
+		return
 	grab_smoothed=grab_smoothed.lerp(drag_goal,1.0-exp(-homer_grab_response*dt))
 	if not drag_is_soft:
 		runtime.move_grab(drag_id,drag_part,grab_smoothed)
@@ -2580,11 +2702,13 @@ func _step_homer_grab(dt:float)->void:
 	var velocity:=Vector3(v[k],v[k+2],-v[k+1])+omega.cross(offset)
 	var error:Vector3=grab_smoothed-anchor
 	var pull:Vector3=error.normalized()*maxf(0.0,error.length()-grab_length)
-	var force:Vector3=(pull*homer_grab_force-velocity*homer_grab_damping).limit_length(homer_grab_force)
+	var grab_force:float=1600.0 if session_mode==6 else homer_grab_force
+	var force:Vector3=(pull*grab_force-velocity*homer_grab_damping).limit_length(grab_force)
 	runtime.impulse(drag_id,drag_part,anchor,force*dt)
 
 
 func _end_pointer() -> void:
+	revamp_tools.end(self)
 	if sandbox!=null and is_instance_valid(sandbox.grab_overlay):sandbox.grab_overlay.hide()
 	if map_maker!=null:map_maker.end_drag()
 	if animator!=null:animator.end_drag()
@@ -2599,6 +2723,7 @@ func _end_pointer() -> void:
 	drag_is_soft=false
 	drag_id = -1
 	drag_part = -1
+	if tool=="Move" and is_instance_valid(drag_prop):drag_prop.freeze=revamp_move_frozen
 	drag_prop = null
 
 func _set_tool(which:String) -> void:
@@ -2637,11 +2762,8 @@ func _task(which:String) -> void:
 			sandbox.brain.ground_wait[selected]=1.5
 			sandbox.brain._custom_body_rise(selected,0.0,true)
 			return
-		if agents[selected].get("body","Average")!="Average":
-			if recovery._grounded_for_getup(selected,runtime.part_frames(selected)) and recovery.recovery_clear(selected,runtime.part_frames(selected)):runtime.recover(selected,0.5)
-			return
 		if recovery != null:
-			if recovery.begin(selected):_set_status("Original animated get-up started")
+			if recovery.begin(selected):_set_status("Adaptive get-up started")
 			else:_set_status("Get-up unavailable: body must be lying on a supporting surface")
 		return
 	if recovery != null:
@@ -2792,8 +2914,8 @@ func _update_layout() -> void:
 	if drawn_ui!=null:
 		drawn_ui.layout(ui_root,ui_hidden or session_mode==3)
 		if not ui_hidden:rail_w=drawn_ui.rail_width;top_h=drawn_ui.header_height;bottom_h=drawn_ui.tab_height
-	var inset_spawn:bool=wide_spawn and drawn_ui!=null and drawn_ui.enabled()
-	if wide_spawn:actual_dock=available_width*0.90 if inset_spawn else maxf(available_width*0.91-rail_w,actual_dock)
+	var inset_spawn:bool=wide_spawn and (session_mode==6 or (drawn_ui!=null and drawn_ui.enabled()))
+	if wide_spawn:actual_dock=available_width*(.96 if session_mode==6 else .90) if inset_spawn else maxf(available_width*0.91-rail_w,actual_dock)
 	var left_w := rail_w+(actual_dock if drawer.visible else 0.0)
 	drawer.offset_left=rail_w
 	drawer.offset_top=top_h
@@ -2817,14 +2939,15 @@ func _update_layout() -> void:
 		mobile_hud.offset_top=top_h
 		mobile_hud.offset_right=0
 		mobile_hud.offset_bottom=-maxf(bottom_h,255.0) if anim_cam else -bottom_h
-		mobile_hud.visible=(session_mode!=4 or free_move) and touch_hud and (free_move or taxi_drive or (player_mode and not ui_hidden and not drawer.visible))
+		mobile_hud.visible=(session_mode!=4 or free_move) and touch_hud and (free_move or taxi_drive or ((player_mode or session_mode==6) and not ui_hidden and not drawer.visible))
 		if wide_spawn and drawn_ui!=null and drawn_ui.enabled():mobile_hud.hide()
 		if session_mode==3:mobile_hud.visible=anim_cam and not ui_hidden and not drawer.visible
 		mobile_hud.freecam_mode=free_move
-		mobile_hud.taxi_mode=taxi_drive
+		mobile_hud.taxi_mode=taxi_drive or (session_mode==6 and is_instance_valid(direct_sandbox.vehicle))
 		mobile_hud.physical_mode=session_mode==2
-		mobile_hud.offboard_mode=session_mode==5
-		mobile_hud.configure(player_mode and not free_move)
+		mobile_hud.offboard_mode=session_mode==5 or session_mode==6
+		mobile_hud.direct_mode=session_mode==6
+		mobile_hud.configure((player_mode or session_mode==6) and not free_move)
 	if toggle_dock_button != null: toggle_dock_button.text = "Compact" if dock_visible else "Controls"
 	if mobile_menu_button!=null:mobile_menu_button.text="Close" if dock_visible else "Menu"
 	if mobile_mode_button!=null:mobile_mode_button.text="Mode: "+SESSION_NAMES[session_mode]
@@ -2928,7 +3051,9 @@ func _taxi_vehicle_tick(delta:float)->void:
 		taxi.park();return
 	var keys:=Vector2(float(PCBindings.down("right"))-float(PCBindings.down("left")),float(PCBindings.down("forward"))-float(PCBindings.down("back")))
 	var move:Vector2=(keys+stick+touch_stick).limit_length(1.0)
-	taxi.drive(move,taxi_speed,delta,taxi_handbrake or PCBindings.down("sprint"))
+	var wheel_input:Dictionary=vehicle_controls.sample()
+	if wheel_input.is_empty():taxi.drive(move,taxi_speed,delta,taxi_handbrake or PCBindings.down("sprint"))
+	else:taxi.control(wheel_input,taxi_speed,delta,taxi_handbrake or PCBindings.down("sprint"))
 
 func _taxi_box_index(car:RigidBody3D)->int:
 	var index:int=0 if native_static_mesh else static_boxes.size()
@@ -3381,24 +3506,12 @@ func _build_ui() -> void:
 	_heading(react,"AUTONOMOUS REACTIONS")
 	_button(react,"Enhanced Delirium awareness / recovery",_open_named.bind("Awareness"))
 	_check(react,"Automatic animated get-up",true,func(on):auto_recovery=on)
-	_check(react,"Moving hazard awareness",true,func(on):
-		auto_hazard=on
-		for id in agents:runtime.reaction_flags(id,_effective_reaction_flags()))
-	_check(react,"Predictive hazard detection / avoidance",true,func(on):_awareness_option("hazard_avoidance",on))
-	_check(react,"Sustained upright midair: native balance",true,func(on):_awareness_option("airborne_balance",on))
-	_check(react,"Look toward hazard",hazard_look,func(on):hazard_look=on)
-	_check(react,"Extended wall protection",hazard_brace,func(on):
-		hazard_brace=on
-		for id in agents:runtime.reaction_flags(id,_effective_reaction_flags()))
-	_check(react,"Legacy dodge (only outside enhanced Delirium)",hazard_dodge,func(on):hazard_dodge=on)
+	_info(react,"Autonomous protection, awareness and bracing are managed by the native network.")
 	_heading(react,"MORE ORIGINAL NATIVE MESSAGES")
 	_button(react,"Stop all behaviors",_send_quick_message.bind("stopAllBehaviours"))
 	_button(react,"Reset balance configuration",_send_quick_message.bind("configureBalanceReset"))
 	_button(react,"Start native shot behavior (message)",_send_quick_message.bind("shot start=true"))
 	_button(react,"All SDK messages / parameters",_open_named.bind("Parameters"))
-	for i in range(9):
-		var labels := ["Adaptive windmill","Curl after fall","Curl reaction","Look at impact","Ledge grab","Smart fall","Dodge","Wall response","Arms out brace"]
-		_check(react,labels[i],(extra_flags & (1<<i))!=0,_reaction_toggle.bind(i))
 	var params := _tab("Parameters")
 	_button(params,"Morpheme native behavior editor",_open_named.bind("Morpheme Tuning"))
 	_heading(params,"FULL NATIVE MESSAGE CATALOG")
@@ -3617,7 +3730,8 @@ func _build_ui() -> void:
 	_button(compact_spawn_extras,"Undo spawn",_undo_spawn)
 	_button(compact_spawn_extras,"Clear props / taxis",_clear_props)
 	_button(compact_spawn_extras,"Drive / exit taxi (K)",_toggle_taxi_drive)
-	_slider(compact_spawn_extras,"Taxi top speed (m/s)",3,25,taxi_speed,func(v):taxi_speed=v)
+	_slider(compact_spawn_extras,"Vehicle top speed (m/s)",3,65,taxi_speed,func(v):taxi_speed=v)
+	vehicle_controls.build(compact_spawn_extras,self)
 	_button(compact_spawn_extras,"Launch last prop toward Homer",_launch_prop)
 	var phys := _tab("Physics")
 	_heading(phys,"SOLVER / PLAYBACK")
@@ -3628,27 +3742,7 @@ func _build_ui() -> void:
 			for id in agents: runtime.muscle_strength(id,v))
 	_slider(phys,"Time scale",0.0625,4.0,1.0,func(v):speed=v)
 	_info(phys,"Original get-up is clip playback, followed by native Euphoria balance; no learned network.")
-	_heading(phys,"MORPHEME EUPHORIA SUPPLEMENT")
-	var native_desc := Label.new(); native_desc.text = "Runtime ownership presets. Delirium retains physical contacts and ShotTask. Morpheme contributes native balance, hazard and recovery outputs; Full Morpheme runs the native proxy as pose/physics authority (experimental); Delirium handles protected interactions. The worlds are separate."; native_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; phys.add_child(native_desc)
-	morpheme_mode_picker=OptionButton.new()
-	for name in ["Full Delirium","Hybrid Delirium → Morpheme","Hybrid Morpheme → Delirium","Full Morpheme (native proxy)"]:morpheme_mode_picker.add_item(name)
-	morpheme_mode_picker.select(morpheme_mode)
-	phys.add_child(morpheme_mode_picker)
-	morpheme_mode_picker.item_selected.connect(_set_runtime_mode)
-	_button(phys,"Retry selected native mode",func():_set_runtime_mode(morpheme_mode))
-	_button(phys,"Native Morpheme parameter editor",_open_named.bind("Morpheme Tuning"))
-	_info(phys,"Morpheme does not replace original get-up clips.")
-	_check(phys,"Native balance / fall feedback",true,func(on):
-		native_balance_assist=on
-		if not on:_restore_all_steps())
-	_check(phys,"Native hazard pose assistance",true,func(on):native_hazard_assist=on)
-	_check(phys,"Native object gaze / head look",true,func(on):morpheme_gaze=on)
-	_check(phys,"Native support / held-release recovery",true,func(on):native_recovery_assist=on)
-	_check(phys,"Morpheme hazards only (no Delirium substitute)",false,func(on):native_hazard_only=on)
-	_slider(phys,"Morpheme actor budget (restart advisor)",1.0,8.0,4.0,func(v):
-		if morpheme!=null:morpheme.budget=int(v))
-	_slider(phys,"Morpheme upper body blend",0.0,1.0,morpheme_weight,func(v):morpheme_weight=v)
-	_slider(phys,"Morpheme balance leg blend",0.0,1.0,morpheme_leg_weight,func(v):morpheme_leg_weight=v)
+	_info(phys,"Native Delirium autonomous network is active.")
 	native_assist_status = Label.new(); native_assist_status.text = "Advisor off • Delirium only"; native_assist_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; phys.add_child(native_assist_status)
 	_button(phys,"Reset selected Homer (explicit)",_reset_selected)
 	_build_sandbox_tab()
@@ -3673,7 +3767,7 @@ func _build_ui() -> void:
 		b.button_down.connect(func():stick+=direction)
 		b.button_up.connect(func():stick-=direction)
 	sandbox_toolbar=HBoxContainer.new();info.add_child(sandbox_toolbar)
-	for item in [["Weapons",_open_weapon_wheel],["Attack",func():_player_attack()],["Freeze",func():_freeze_target(true)],["Unfreeze",func():_freeze_target(false)],["Rotate",func():_rotate_target()],["Undo",func():_undo_spawn()],["Sprint",func():_sprint_toggle()],["Jump",func():_hero_jump()],["Ride",func():mechanisms.advanced.ride()]]:
+	for item in [["Weapons",_open_weapon_wheel],["Attack",func():_player_attack()],["Freeze",func():_freeze_target(true)],["Unfreeze",func():_freeze_target(false)],["Rotate",func():_rotate_target()],["Undo",func():_undo_spawn()],["Sprint",func():_sprint_toggle()],["Jump",func():_hero_jump()],["Fly",_toggle_physical_flight],["Ride",func():mechanisms.advanced.ride()]]:
 		_button(sandbox_toolbar,item[0],item[1])
 	sandbox_state=Label.new();sandbox_toolbar.add_child(sandbox_state);sandbox_toolbar.hide()
 	var stats := HBoxContainer.new(); info.add_child(stats)
@@ -3768,6 +3862,8 @@ func _launch_prop() -> void:
 
 var static_map_batches:Node3D
 func _set_stage(which:String) -> void:
+	var restart_direct:bool=session_mode==6 and direct_sandbox.enabled
+	if restart_direct:direct_sandbox.leave()
 	if lan!=null and (lan.ready_for_clients or lan.world_ready):_set_status("Leave the LAN room before changing maps");return
 	if impact_response!=null:impact_response.clear()
 	if is_instance_valid(static_map_batches):static_map_batches.clear()
@@ -3791,6 +3887,7 @@ func _set_stage(which:String) -> void:
 	_release_all_taxi_holds()
 	if city!=null:city.clear();city=null
 	actor_lod.clear();lod_next=0.0
+	map_graphics.reset_for_stage()
 	stage=which
 	_set_floor_extent(PlayroomMaps.FLOOR_EXTENT if which in PlayroomMaps.NAMES else ExpandedPlayroom.EXTENT if which=="Room" else (400.0 if which==CityMap.NAME else (120.0 if which=="Construct Complex XL" else (200.0 if which.ends_with(" XL") else 100.0))))
 	for n in scene_nodes:
@@ -3935,7 +4032,9 @@ func _set_stage(which:String) -> void:
 	if runtime != null:
 		_sync_static_mesh();_sync_boxes()
 		if not loading_animator_scene:
-			if player_mode:_adopt_player()
+			if session_mode==6:
+				if restart_direct:direct_sandbox.enter()
+			elif player_mode:_adopt_player()
 			elif session_mode!=4:_spawn_homer()
 			if session_mode==3 and animator!=null:animator.enter()
 			if session_mode==4 and skate!=null:
@@ -4008,9 +4107,11 @@ func _open_main_menu()->void:
 	if catalog!=null:catalog.cancel()
 	_end_pointer();mouse_down=false;orbit_mouse=false;animator_mouse_stick=false;control_touches.clear();view_touches.clear();move_touch=-1;touch_stick=Vector2.ZERO;stick=Vector2.ZERO
 	if mobile_hud!=null:mobile_hud.reset_controls()
+	if session_mode==6:direct_sandbox.reset_touch()
 	frontend.show_menu()
 
 func _set_runtime_mode(mode:int)->void:
+	mode=0 # Single native Delirium runtime authority.
 	if runtime==null or morpheme==null:return
 	if awareness_controller!=null:
 		for id in agents:awareness_controller.interrupt(id)
@@ -4070,7 +4171,7 @@ func _hazard_tick(dt:float)->void:
 				if fire_system!=null and fire_system.active(id):continue
 				if _native_owns(id) and (recovery.shot_locked(id) or recovery.frozen.has(id) or recovery.active(id) or recovery.action_states.has(id) or drag_id==id or runtime.is_dead(id)):
 					_release_native_authority(id)
-				if agents[id].get("native_fitted",false):
+				if agents[id].get("native_fitted",false) or agents[id].get("animated_npc",false):
 					if _native_owns(id):_release_native_authority(id)
 					continue
 				var frame:PackedFloat32Array=morpheme.native_targets.get(id,PackedFloat32Array())
@@ -4279,7 +4380,7 @@ func _build_mode_picker()->void:
 	var tab:=_tab("Gamemodes")
 	_heading(tab,"CHOOSE GAMEMODE")
 	mode_picker_status=_info(tab,"Select a mode. Your scene and other Homers are preserved.")
-	var descriptions:Array[String]=["Original Delirium physics playroom", "GTA IV animated player and combat", "Native physical player", "Animation editor and timeline", "Native Skate 3 skating, off-board movement and Hall of Meat", "ALS player locomotion, parkour, fists, physgun and gun"]
+	var descriptions:Array[String]=["Original Delirium physics playroom", "GTA IV animated player and combat", "Native physical player", "Animation editor and timeline", "Native Skate 3 skating, off-board movement and Hall of Meat", "ALS player locomotion, parkour, fists, physgun and gun","Direct animated first-person sandbox, procedural turns and construction tools"]
 	for i in range(SESSION_NAMES.size()):
 		if i==1:continue
 		var b:=_button(tab,SESSION_NAMES[i],_set_session.bind(i))
@@ -4351,6 +4452,7 @@ func _set_session(next:int)->void:
 	sandbox.brain.reset_manual()
 	sandbox.player_tools.reset()
 	if session_mode==5 and player_motion!=null:player_motion.leave()
+	if session_mode==6:direct_sandbox.leave()
 	if session_mode==4 and skate!=null and skate.active:skate.leave()
 	if map_maker!=null:map_maker.release_pins()
 	if session_mode==3:
@@ -4382,6 +4484,9 @@ func _set_session(next:int)->void:
 		_mode_notice("Skate 3: loading native engine…")
 	elif next==3:
 		_set_tool("Grab");animator.enter();dock_visible=false
+	elif next==6:
+		if not direct_sandbox.enter():session_mode=0;_refresh_mode_picker();_mode_notice("Direct Sandbox animation failed to load");return
+		running=true;dock_visible=false
 	elif player_mode:
 		free_move=false;follow=true
 		_adopt_player()
@@ -4430,10 +4535,16 @@ func _phys_distance(delta:float)->void:
 	drag_depth=clampf(drag_depth+delta,0.8,24.0)
 	if cam!=null and _holding():_refresh_grab_target()
 func _undo_spawn()->void:
+	if lan!=null and lan.is_client():lan.request_undo();return
 	if sandbox!=null:sandbox.undo()
 func _sprint_toggle()->void:
 	if player_mode and sandbox!=null:sandbox.sprint=not sandbox.sprint
+func _toggle_physical_flight()->void:
+	if session_mode==2:
+		revamp_tools.flying=not revamp_tools.flying;revamp_tools.anchor_id=-1;revamp_tools.jump_time=0.0
+	elif session_mode==5:player_motion.toggle_flight()
 func _hero_jump()->void:
+	if session_mode==2 and revamp_tools.flying:return
 	if session_mode==5 and player_motion!=null:
 		player_motion.request_jump();return
 	if player_mode and sandbox!=null and agents.has(sandbox.hero) and not recovery.shot_locked(sandbox.hero):
@@ -4535,12 +4646,12 @@ func _build_sandbox_tab()->void:
 		mobile_controls_enabled=on;_update_layout())
 	_slider(tab,"Touch button size (%)",1.0,100.0,float(presentation_settings.values.touch_size),func(v):
 		presentation_settings.values.touch_size=v;presentation_settings.save()
-		if mobile_hud!=null:mobile_hud.button_size=v/50.0;mobile_hud.configure(player_mode)
+		if mobile_hud!=null:mobile_hud.button_size=v/50.0;mobile_hud.configure(player_mode or session_mode==6)
 		_update_layout(),1.0)
 	_slider(tab,"Touch button opacity",0.35,1.0,0.72,func(v):
 		if mobile_hud!=null:mobile_hud.opacity=v;mobile_hud.queue_redraw())
 	_check(tab,"Left-handed controls",false,func(on):
-		if mobile_hud!=null:mobile_hud.left_handed=on;mobile_hud.configure(player_mode))
+		if mobile_hud!=null:mobile_hud.left_handed=on;mobile_hud.configure(player_mode or session_mode==6))
 	_info(tab,"Drag empty view to orbit. Hold a prop or Homer with one finger and orbit with another. Tap to use tools while a second thumb moves the camera. Pinch with two moving free fingers to zoom. Joystick stays independent.")
 	_heading(tab,"PHYSICAL COMBAT")
 	_info(tab,"Physical Homer + fists: swipe the large fist pad in four directions. Faster swipes give faster, stronger game strikes. Return to center or change direction to enter combos. Down → Up → Right queues a native tackle. Drag L/R hand pads independently to reach and grip nearby surfaces, props or other Homers. Keep the pads held to retain a grip; raise the stick to pull upward. Crouch toggles leg flexion. Shield holds a physical guard. The white bar is stamina.")
@@ -4737,7 +4848,7 @@ func _voxel_hit(id:int,part:int,point:Vector3,dir:Vector3)->void:
 
 func _update_floating_weapon(dt:float)->void:
 	if floating_weapon==null:return
-	floating_weapon.visible=floating_aim and tool=="Shoot" and not player_mode
+	floating_weapon.visible=floating_aim and tool=="Shoot" and not player_mode and session_mode!=6
 	if not floating_weapon.visible:return
 	var weapon_name:String=str(runtime.weapon_name(weapon_idx)) if weapon_idx>=0 else "pistol"
 	floating_weapon.set_model(weapon_name)
@@ -4745,10 +4856,16 @@ func _update_floating_weapon(dt:float)->void:
 	var origin:Vector3=cam.project_ray_origin(vp)
 	var dir:Vector3=cam.project_ray_normal(vp)
 	var closest:float=60.0
+	var aimed:int=-1
 	for id in agents:
-		var hit:PackedFloat32Array=runtime.ray_pick(id,origin,origin+dir*closest)
-		if hit.size()==4:closest=minf(closest,origin.distance_to(Vector3(hit[1],hit[2],hit[3])))
+		var hit:PackedFloat32Array=_actor_ray_pick(id,origin,origin+dir*closest)
+		if hit.size()==4:
+			var gap:float=origin.distance_to(Vector3(hit[1],hit[2],hit[3]))
+			if gap<closest:closest=gap;aimed=id
 	floating_weapon.aim_from(origin,dir,origin+dir*closest,dt,floating_fixed)
+	if aimed>=0 and sandbox!=null and running and _inside_view(pointer):
+		var obstruction:Dictionary=get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(origin,origin+dir*closest))
+		if obstruction.is_empty():sandbox.brain.threats.floating_aim(aimed,origin)
 
 func _skate_owns(id:int)->bool:
 	return skate!=null and skate.owns(id)
@@ -4757,6 +4874,7 @@ func _native_owns(id:int)->bool:
 	return morpheme!=null and morpheme.enabled and morpheme_mode==3 and morpheme.authority.has(id)
 
 func _native_wants_control(id:int)->bool:
+	if agents.get(id,{}).get("animated_npc",false):return false
 	if agents.get(id,{}).get("native_fitted",false):return false
 	if sandbox!=null and sandbox.brain.fatal_motion.has(id):return false
 	if _skate_owns(id) or (player_motion!=null and player_motion.owns(id)) or (injuries!=null and injuries.owns(id)):return false
@@ -4905,6 +5023,14 @@ func _freefall_tick(dt:float)->void:
 		_start_freefall(id)
 
 func _build_extra_tuning_tabs()->void:
+	var balloon:=_tab("Balloon tuning")
+	_slider(balloon,"Lift",1.0,150.0,revamp_tools.lift,func(v):revamp_tools.lift=v)
+	var rope:=_tab("Rope tuning")
+	_slider(rope,"Slack",1.0,2.5,revamp_tools.slack,func(v):revamp_tools.slack=v)
+	_check(rope,"Rigid metal",false,func(v):revamp_tools.rigid=v)
+	var explosion:=_tab("Explosion tuning")
+	_slider(explosion,"Radius",0.5,12.0,revamp_blast_radius,func(v):revamp_blast_radius=v)
+	_slider(explosion,"Strength",1.0,150.0,revamp_blast_strength,func(v):revamp_blast_strength=v)
 	var air:=_tab("Airborne")
 	_button(air,"Back to Reactions",_open_named.bind("Reactions"))
 	_heading(air,"NATIVE FREEFALL / HIGH FALL")
@@ -5095,12 +5221,8 @@ func _awareness_busy(id:int)->bool:
 	return (player_motion!=null and player_motion.holds_physical_pose(id)) or _skate_owns(id) or (fire_system!=null and fire_system.active(id)) or gta_task_holds.has(id) or taxi_holds.has(id) or (_delirium_awareness_active() and awareness_controller.busy(id))
 
 func _effective_reaction_flags()->int:
-	# Native extras are independently enabled; enhanced controller uses bounded gaze/protection.
-	var flags:int=extra_flags
-	if _delirium_awareness_active() and auto_hazard:
-		if hazard_brace:flags &= ~128
-		if bool(awareness_options.get("hazard_avoidance",true)):flags &= ~64
-	return flags
+	# Autonomous SDK owns automatic reactions; explicit animator messages remain available.
+	return 0
 
 func _awareness_option(key:String,value:Variant)->void:
 	awareness_options[key]=value
@@ -5112,49 +5234,12 @@ func _build_awareness_tab()->void:
 	var panel:=_tab("Awareness")
 	_button(panel,"Back to Reactions",_open_named.bind("Reactions"))
 	_heading(panel,"OPEN DELIRIUM++ • NATIVE NETWORK")
-	_check(panel,"SDK automatic native hazard perception",sdk_native_hazards,func(on):sdk_native_hazards=on)
-	_info(panel,"Native prediction and contact cushioning; switch off for the previous manual-packet path. No automatic dodge in the new SDK.")
-	_check(panel,"Native 0.9.3 behavioral network",bool(awareness_options.get("native_network",true)),func(on):_awareness_option("native_network",on))
-	_info(panel,"Default: native ArmPlacement, hazard requests and same-body balance recovery. Legacy compact wall and automatic dodge controls apply only with the native network disabled. Existing gaze, airborne preparation, ledge and get-up hosts remain available.")
-	_heading(panel,"DELIRIUM • OBJECT AWARENESS")
-	_info(panel,"Full Delirium is the default. Extended native wall-style protection predicts nearby surfaces and uses justbrace contacts, rather than full-body braceForImpact. Native gaze resumes after attention. Original brace tasks remain available manually.")
-	_check(panel,"Predict objects / coordinated protection",true,func(on):_awareness_option("awareness",on))
-	_check(panel,"Close head threat: cover with both arms",true,func(on):_awareness_option("protect_head",on))
-	_slider(panel,"Prediction time (s)",0.2,1.3,0.75,func(v):_awareness_option("prediction",v))
-	_slider(panel,"Brace activation range (m)",0.35,1.4,0.65,func(v):_awareness_option("brace_range",v))
-	_slider(panel,"Compact hand reach (m)",0.18,0.43,0.34,func(v):_awareness_option("compact_reach",v))
-	_slider(panel,"Brace half-spacing (m)",0.045,0.15,0.085,func(v):_awareness_option("compact_spacing",v))
-	_slider(panel,"Low-object spine curl",0.0,0.50,0.30,func(v):_awareness_option("low_curl",v))
-	_slider(panel,"Protect time to impact (s)",0.08,0.40,0.18,func(v):_awareness_option("protect_time",v))
-	_slider(panel,"Observe time to impact (s)",0.20,1.20,0.55,func(v):_awareness_option("observe_time",v))
-	_slider(panel,"Protect minimum closing speed",0.4,4.0,1.2,func(v):_awareness_option("protect_speed",v))
-	_slider(panel,"Look hold after motion (s)",0.0,1.5,0.75,func(v):_awareness_option("look_hold",v))
-	_slider(panel,"Object glance time (s)",0.3,2.5,1.05,func(v):_awareness_option("attention_duration",v))
-	_slider(panel,"Object reinterest cooldown (s)",1.0,10.0,4.0,func(v):_awareness_option("attention_cooldown",v))
-	_slider(panel,"Protective arm blend",0.15,0.85,0.58,func(v):_awareness_option("arm_response_weight",v))
-	_slider(panel,"Protective torso blend",0.0,0.55,0.36,func(v):_awareness_option("torso_response_weight",v))
-	_slider(panel,"Arm response blend time (s)",0.05,0.5,0.18,func(v):_awareness_option("arm_response_blend",v))
-	_slider(panel,"Arm release blend time (s)",0.1,0.6,0.26,func(v):_awareness_option("arm_release_time",v))
-	_slider(panel,"Look downward offset (m)",0.0,0.7,0.20,func(v):_awareness_option("look_down",v))
-	_slider(panel,"Support margin (m)",0.1,0.5,0.22,func(v):_awareness_option("support_margin",v))
+	_info(panel,"Autonomous network manages prediction, protection and balance.")
 	_button(panel,"Inspect selected awareness state",func():
 		if awareness_controller!=null and selected>=0:
 			var st:Dictionary=awareness_controller.state(selected)
 			_set_status("Awareness: %s | upright %.2fs | supported %.2fs | ledge attempts %d"%[st["phase"],float(st.get("upright_time",0.0)),st["support"],st["attempts"]]))
-	_heading(panel,"BALANCE RE-ENGAGEMENT")
-	_info(panel,"Native network: instant catch on real foot contact with a viable posture. No upright timer; native fall decisions retain priority. Timed controls below apply only to the legacy network.")
-	_check(panel,"Recover native idle balance (upright / held)",true,func(on):_awareness_option("balance_restore",on))
-	_slider(panel,"Legacy only: upright confirmation (s)",1.0,8.0,1.0,func(v):_awareness_option("restore_delay",v))
-	_slider(panel,"Legacy only: airborne confirmation (s)",1.0,5.0,1.0,func(v):_awareness_option("airborne_balance_delay",v))
-	_check(panel,"Return to native BodyBalance head look",true,func(on):_awareness_option("balance_look",on))
-	_slider(panel,"Look activation speed (m/s)",0.1,1.5,0.35,func(v):_awareness_option("look_speed",v))
-	_heading(panel,"NATIVE LEDGE GRAB / LEG PEDAL")
-	_check(panel,"Automatic ledge grabbing",true,func(on):_awareness_option("ledge_enabled",on))
-	_slider(panel,"Ledge reach (m)",0.4,1.1,0.85,func(v):_awareness_option("grab_reach",v))
-	_slider(panel,"Ledge grip strength",80,1000,600,func(v):_awareness_option("grab_strength",v))
-	_slider(panel,"Pedal radius (m)",0.08,0.5,0.30,func(v):_awareness_option("pedal_radius",v))
-	_slider(panel,"Pedal angular speed",1,12,8,func(v):_awareness_option("pedal_speed",v))
-	_slider(panel,"Pedal stiffness",3,16,10,func(v):_awareness_option("pedal_stiffness",v))
+	_heading(panel,"NETWORK TEST TOOLS")
 	_button(panel,"Release ledge / stop assistance",func():
 		if awareness_controller!=null and selected>=0:awareness_controller.interrupt(selected))
 	_button(panel,"Load high ledge scene",_set_stage.bind("High ledge"))
@@ -5269,6 +5354,7 @@ func _catalog_prop_size(kind:String)->Vector3:
 	if creator_mods.entries.has(kind) and creator_mods.entries[kind].type=="object":
 		var res:Dictionary=creator_mods.resources(kind)
 		if not res.is_empty():return res.bounds.size
+	if kind in ["Taxi","Road sedan","Sport coupe","Off-road SUV","Utility wagon","Civic sedan","Police cruiser"]:return Vector3(1.8,1.5,4.8)
 	if Construction.DIMS.has(kind) and kind!="Pillar":return Construction.dimensions(kind)
 	return {"Ball":Vector3.ONE*0.5,"Wrecking ball":Vector3.ONE,"Small ball":Vector3.ONE*0.24,"Large ball":Vector3.ONE*1.6,"Barrel":Vector3(0.58,0.88,0.58),"Traffic barrel":Vector3(0.6,0.9,0.6),"Heavy block":Vector3(1,0.8,0.8),"Ramp":Vector3(1.4,0.25,2.4),"Concrete slab":Vector3(1.6,0.22,0.85),"Wood plank":Vector3(0.28,0.13,2.5),"Steel beam":Vector3(0.35,0.35,2.2),"Pillar":Vector3(0.44,1.8,0.44),"Taxi":Vector3(1.8,1.5,4.3),"Police cruiser":Vector3(1.8,1.5,4.3),"Vehicle chassis":Vector3(1.6,0.22,2.6),"Robot chassis":Vector3(0.85,0.42,0.95),"Robot limb":Vector3(0.16,0.65,0.18),"Exoskeleton frame":Vector3(0.68,1.1,0.20),"Seat":Vector3(0.55,0.76,0.55),"Tire":Vector3(0.70,0.25,0.70),"Steering wheel prop":Vector3(0.38,0.10,0.38),"Turbine housing":Vector3(0.55,0.65,0.55),"Jet nozzle":Vector3(0.45,0.80,0.45),"Turret mount":Vector3(0.52,0.42,0.62),"Pressure plate":Vector3(0.75,0.08,0.75),"Servo housing":Vector3(0.22,0.25,0.22),"Battery pack":Vector3(0.42,0.25,0.32),"Solar panel":Vector3(1.2,0.07,0.8)}.get(kind,Vector3.ONE*0.65)
 
@@ -5534,3 +5620,115 @@ func set_fighting_disabled(disabled:bool)->void:
 			player_motion.melee_queued=false;player_motion.melee_action.clear();player_motion.gta_queued=false;player_motion.gta_strike.clear()
 	_set_status("Fighting disabled" if disabled else "Fighting enabled")
 func toggle_fighting()->void:set_fighting_disabled(not fighting_disabled)
+
+func _tick_revamp_blast(dt:float)->void:
+	for id in revamp_blast_ground.keys():
+		if not agents.has(id) or runtime.is_dead(id):
+			revamp_blast_ground.erase(id);continue
+		var grounded:bool=false
+		for part in range(21):
+			if runtime.contact(id,part):grounded=true;break
+		if not grounded:
+			revamp_blast_ground[id]=0.0;continue
+		revamp_blast_ground[id]=float(revamp_blast_ground[id])+dt
+		if float(revamp_blast_ground[id])>=2.0:
+			for reaction in ["highFall","smartFall","bodyWrithe","armsWindmillAdaptive","pedalLegs"]:
+				runtime.message(id,reaction+" start=false")
+			revamp_blast_ground.erase(id)
+
+func revamp_explode(at:Vector3,radius:float,power:float)->void:
+	revamp_fx.emit(self,at,radius,power)
+	if cam!=null:revamp_shake=maxf(revamp_shake,clampf(power*.004*(1.0-cam.global_position.distance_to(at)/maxf(radius*3.0,1.0)),0.0,.22))
+	var audio:=AudioStreamPlayer3D.new();audio.stream=preload("res://assets/sfx/revamp_explosion.mp3");audio.pitch_scale=1.0;audio.unit_size=radius;add_child(audio);audio.global_position=at;audio.finished.connect(audio.queue_free);audio.play()
+	for id in agents:
+		var distance:float=runtime.center(id).distance_to(at)
+		if distance>=radius:continue
+		if runtime.is_dead(id):
+			var push:Vector3=(runtime.center(id)-at+Vector3.UP*.15).normalized()
+			runtime.impulse(id,0,runtime.center(id),push*power*.28*maxf(0.0,1.0-distance/radius))
+			continue
+		_release_taxi_hold(id)
+		if awareness_controller!=null:awareness_controller.interrupt(id)
+		_release_native_authority(id)
+		runtime.blast(id,at,radius,power*.28)
+		revamp_blast_ground[id]=0.0
+		if injuries!=null:
+			var frames:PackedFloat32Array=runtime.part_frames(id)
+			if frames.size()==147:
+				for part in range(21):
+					if runtime.is_severed(id,part):continue
+					var point:Vector3=ZUP*recovery._p(frames,part)
+					var falloff:float=maxf(0.0,1.0-point.distance_to(at)/radius)
+					var amount:float=power*falloff*.65
+					if amount<3.0:continue
+					injuries.hit(id,part,point,amount,damage_mode and amount>45.0)
+					if blood_enabled and amount>12.0 and impact_fx!=null:
+						var normal:Vector3=(point-at).normalized()
+						if normal.length_squared()<.01:normal=Vector3.UP
+						var hit:PackedFloat32Array=_actor_ray_pick(id,point-normal*.45,point)
+						if hit.size()==4 and int(hit[0])==part:point=Vector3(hit[1],hit[2],hit[3])
+						_voxel_hit(id,part,point,normal)
+						impact_fx.emit(point,-normal,5)
+						impact_fx.track_wound(agents[id].nodes[part],point,-normal,agents[id].get("rig",rig)[part])
+						injuries.add_bleeding(id,amount*.15)
+	for b in props:
+		if not is_instance_valid(b) or b.freeze:continue
+		var d:Vector3=b.global_position-at
+		if d.length()<radius:b.apply_central_impulse((d+Vector3.UP*.15).normalized()*power*.32*maxf(0.0,1.0-d.length()/radius))
+
+# Legacy bridges lack moving primitives. Use visible triangles only there.
+func _actor_ray_pick(id:int,from:Vector3,to:Vector3)->PackedFloat32Array:
+	var actor:Dictionary=agents.get(id,{})
+	if actor.get("character_model","")!="Modern Fred" or actor.get("moving_primitives",false):
+		return runtime.ray_pick(id,from,to)
+	var best:=PackedFloat32Array()
+	var closest:float=from.distance_to(to)
+	for i in range(actor.nodes.size()):
+		if runtime.is_severed(id,i):continue
+		var node=actor.nodes[i]
+		if not is_instance_valid(node) or not node is MeshInstance3D or node.mesh==null:continue
+		var a:Vector3=node.to_local(from)
+		var b:Vector3=node.to_local(to)
+		if not node.mesh.get_aabb().intersects_segment(a,b):continue
+		var faces:PackedVector3Array=node.mesh.get_faces()
+		for j in range(0,faces.size()-2,3):
+			var hit=Geometry3D.segment_intersects_triangle(a,b,faces[j],faces[j+1],faces[j+2])
+			if hit==null:continue
+			var p:Vector3=node.to_global(hit)
+			var d:float=from.distance_to(p)
+			if d<closest:
+				closest=d
+				best=PackedFloat32Array([float(i),p.x,p.y,p.z])
+	return best
+
+
+func _sync_primitive_poses()->void:
+	for id in agents:
+		if agents[id].get("moving_primitives",false):_update_homer(id)
+
+# Godot friction is not shared by the native character solver. Detect an
+# actual foot entering the thin peel footprint and apply tangential slip.
+var peel_slip_until:Dictionary={}
+func _slippery_props_tick(_dt:float)->void:
+	if props.is_empty():return
+	var now:=Engine.get_physics_frames()
+	for id in agents:
+		if runtime.is_dead(id) or runtime.is_fallen(id) or drag_id==id:continue
+		var frames:PackedFloat32Array=runtime.part_frames(id)
+		if frames.size()!=147:continue
+		var v:Vector3=runtime.velocity(id);v.y=0
+		if v.length()<.12:continue
+		for p in props:
+			if not is_instance_valid(p) or p.get_meta("kind","")!="Banana peel":continue
+			for foot in [3,6]:
+				var key:=str(id,":",foot)
+				if int(peel_slip_until.get(key,0))>now:continue
+				var j:int=foot*7
+				var at:=Vector3(frames[j],frames[j+2],-frames[j+1])
+				var local:Vector3=p.to_local(at)
+				if absf(local.y)>.14 or Vector2(local.x,local.z).length()>.18:continue
+				if not runtime.contact(id,foot):continue
+				peel_slip_until[key]=now+45
+				runtime.impulse(id,foot,at,v.normalized()*22.0)
+				runtime.task(id,"fall")
+				break

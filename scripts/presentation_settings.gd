@@ -7,13 +7,13 @@ const GROUPS={
 		["ambient","Ambient fill",0.46,0.0,1.0,0.01], ["sun","Key light intensity",0.77,0.0,2.0,0.01], ["fill","Fill light intensity",0.17,0.0,0.8,0.01], ["elevation","Sun elevation",48.0,15.0,80.0,1.0], ["azimuth","Sun azimuth",-38.0,-180.0,180.0,1.0],
 		["floor","Floor lightness",0.80,0.35,1.0,0.01], ["background","Background lightness",0.94,0.4,1.0,0.01], ["roughness","Body roughness",0.90,0.1,1.0,0.01], ["specular","Body specular",0.15,0.0,1.0,0.01],
 		["shadows","Projected shadows",true], ["contact","Contact shadows",true], ["shadow_blur","Shadow softness",1.8,0.0,5.0,0.1], ["shadow_bias","Shadow bias",0.045,0.0,0.2,0.005], ["normal_bias","Shadow normal bias",0.35,0.0,2.0,0.05], ["shadow_distance","Shadow distance",24.0,10.0,100.0,1.0], ["contact_opacity","Contact shadow opacity",0.88,0.0,1.0,0.01], ["contact_body","Body contact size",1.0,0.25,2.5,0.05], ["contact_foot","Foot contact size",1.0,0.25,2.5,0.05], ["contact_prop","Prop contact size",1.0,0.25,2.5,0.05], ["contact_fade","Contact height fade",1.0,0.1,2.0,0.05], ["contact_offset","Contact shadow offset",1.0,0.0,2.0,0.05], ["contact_height","Contact height range",1.0,0.25,2.0,0.05], ["grid","Floor grid",true],["clouds","Sky cloud coverage",0.55,0.0,1.0,0.01],["outdoor_sky","Blue gradient sky",true], ["fog","Distance fog",false], ["ssao","Screen-space ambient occlusion",true], ["msaa","4x MSAA",false]],
-	"Quality": [["shadow_atlas","Projected shadow resolution (0 default, 1 low, 2 medium, 3 high)",0.0,0.0,3.0,1.0],["texture_mip_bias","Texture quality (lower = sharper)",0.0,-0.5,2.0,0.25],["quality_mesh_lod","Mesh detail (lower = finer)",1.0,0.5,4.0,0.25],["quality_anisotropy","Texture anisotropy (0 default, 1 2x, 2 4x, 3 8x, 4 16x)",0.0,0.0,4.0,1.0],["render_scale","3D resolution scale",1.0,0.6,1.0,0.05],["fps","Frame limit",60.0,30.0,120.0,15.0],["vsync","VSync",true]],
+	"Quality": [["pc_performance","Low-cost PC graphics (NoAVX default)",false],["vignette","Vignette",true],["shadow_atlas","Projected shadow resolution (0 default, 1 low, 2 medium, 3 high)",0.0,0.0,3.0,1.0],["texture_mip_bias","Texture quality (lower = sharper)",0.0,-0.5,2.0,0.25],["quality_mesh_lod","Mesh detail (lower = finer)",1.0,0.5,4.0,0.25],["quality_anisotropy","Texture anisotropy (0 default, 1 2x, 2 4x, 3 8x, 4 16x)",0.0,0.0,4.0,1.0],["render_scale","3D resolution scale",1.0,0.6,1.0,0.05],["fps","Frame limit",60.0,30.0,120.0,15.0],["vsync","VSync",true]],
 	"Controls": [["camera_sensitivity","Camera sensitivity",1.0,0.25,2.0,0.01],["invert_camera_x","Invert horizontal camera",false],["invert_camera_y","Invert vertical camera",false],["freecam_speed","Freecam speed",4.5,0.5,20.0,0.1],["fov","Field of view",55.0,35.0,90.0,1.0],["mobile_controls_enabled","Touch controls",true],["touch_size","Touch button size (%)",50.0,1.0,100.0,1.0],["touch_opacity","Touch opacity",0.72,0.35,1.0,0.01],["touch_left","Left-handed controls",false],["dock_width","In-game dock width",340.0,340.0,480.0,5.0]],
-	"Physics": [["strength","Push impulse",35.0,5.0,180.0,1.0],["strength_scale","Muscle strength",1.0,0.3,2.5,0.01],["speed","Simulation time scale",1.0,0.0625,4.0,0.0625],["prop_traction","Prop foot grip",1.0,0.0,1.5,0.05],["grab_spring","Prop grab spring",40.0,5.0,150.0,1.0],["grab_damping","Prop grab damping",9.0,0.0,40.0,1.0],["grab_max","Grab force cap",25.0,5.0,100.0,1.0],["homer_grab_force","Homer grab force",420.0,50.0,1000.0,10.0],["homer_grab_response","Homer grab response",18.0,2.0,45.0,1.0],["homer_grab_damping","Homer grab damping",24.0,2.0,60.0,1.0],["morpheme_mode","Runtime ownership (0 Delirium / 1 D-M / 2 M-D / 3 Morpheme)",0.0,0.0,3.0,1.0],["morpheme_weight","Morpheme upper-body blend",0.55,0.0,1.0,0.01],["morpheme_leg_weight","Morpheme leg blend",0.48,0.0,1.0,0.01],["native_balance_assist","Native balance feedback",true],["native_hazard_assist","Native hazard assistance",true],["native_recovery_assist","Native recovery assistance",true],["morpheme_gaze","Native gaze",true],["morpheme_budget","Morpheme actor budget",4.0,1.0,8.0,1.0],["grab_length","Homer leash slack",0.045,0.015,0.5,0.005],["grab_soft","Compliant Homer grab",true],["taxi_hold_strength","Taxi grip strength",600.0,80.0,1200.0,10.0],["taxi_hold_reach","Taxi grip reach",1.0,0.45,1.35,0.01],["taxi_hold_duration","Taxi hold time",15.0,2.0,30.0,0.5],["native_hazard_only","Morpheme hazards only",false]],
-	"Reactions": [["auto_recovery","Automatic animated get-up",true],["auto_hazard","Moving hazard awareness",true],["hazard_look","Look toward hazards",true],["hazard_brace","Extended wall protection",true],["hazard_dodge","Legacy dodge",false],["automatic_freefall","Automatic freefall",true],["freefall_height","Freefall height",1.75,0.5,8.0,0.05],["freefall_speed","Freefall speed",2.2,0.5,10.0,0.1],["injuries","AI native muscle recovery / pain",true],["gta_tase_time","Electrocution duration",2.0,0.5,10.0,0.1],["extra_flags","Native reaction flags (bitmask)",447.0,0.0,511.0,1.0]],
+	"Physics": [["strength","Push impulse",35.0,5.0,180.0,1.0],["strength_scale","Muscle strength",1.0,0.3,2.5,0.01],["speed","Simulation time scale",1.0,0.0625,4.0,0.0625],["prop_traction","Prop foot grip",1.0,0.0,1.5,0.05],["grab_spring","Prop grab spring",40.0,5.0,150.0,1.0],["grab_damping","Prop grab damping",9.0,0.0,40.0,1.0],["grab_max","Grab force cap",25.0,5.0,100.0,1.0],["homer_grab_force","Homer grab force",420.0,50.0,1000.0,10.0],["homer_grab_response","Homer grab response",18.0,2.0,45.0,1.0],["homer_grab_damping","Homer grab damping",24.0,2.0,60.0,1.0],["grab_length","Homer leash slack",0.045,0.015,0.5,0.005],["grab_soft","Compliant Homer grab",true],["taxi_hold_strength","Taxi grip strength",600.0,80.0,1200.0,10.0],["taxi_hold_reach","Taxi grip reach",1.0,0.45,1.35,0.01],["taxi_hold_duration","Taxi hold time",15.0,2.0,30.0,0.5]],
+	"Reactions": [["auto_recovery","Automatic animated get-up",true],["automatic_freefall","Automatic freefall",true],["freefall_height","Freefall height",1.75,0.5,8.0,0.05],["freefall_speed","Freefall speed",2.2,0.5,10.0,0.1],["injuries","AI native muscle recovery / pain",true],["gta_tase_time","Electrocution duration",2.0,0.5,10.0,0.1]],
 	"AI": [["ai_enabled","Autonomous AI",true],["social","Social interactions",true],["fear_enabled","Fear and fleeing",true],["threats_enabled","Dynamic threat responses",true],["hearing","Hear gunfire",true],["surrender","Surrender and pleading",true],["threat_reactions","Emotional gestures",true],["gun_pickup","Weapon pickups",true],["aggression","Team aggression",0.65,0.0,1.0,0.01],["walk_pace","Physical walking pace",1.0,0.35,1.0,0.01],["emotional_memory","Emotional memories",true],["witness_reactions","Witness personalities",true],["bandit_threats","Bandit witness conflicts",true],["use_learned","Use optional walk.net",false]],
 	"Gameplay": [["violence_level","Violence level",0.0,0.0,2.0,1.0],["dismemberment_enabled","Allow dismemberment",true],["blood_enabled","Blood effects",true],["voxel_enabled","Voxel damage",true],["damage_mode","Damage enabled",true],["gun_two_hands","Two-handed weapons",true],["gun_aim_strength","Weapon aim strength",0.94,0.0,1.0,0.01],["combat_pace","Combat animation pace",2.0,0.8,3.5,0.05],["shot_force","Shot impulse",140.0,10.0,800.0,5.0],["reduced_shot_force","Reduced native shot force",false],["fire_voxel","Voxel fire",true],["fire_smoke","Fire smoke",true],["fire_radius","Fire radius",1.2,0.2,1.5,0.05],["fire_duration","Burn time",6.0,2.0,30.0,0.5]],
-	"Experimental Updates": [["network_weak_brace","Network Weak Brace for object hazards",true],["opti_full_graphics","Keep full mobile graphics",true],["opti_show_cpu","Performance overlay",false],["optimized_rendering","Optimized rendering",false],["experimental_ui","Experimental outline UI",true],["poly_blood","Low-poly fluid effects",true],["poly_wounds","Low-poly wound marks",true]],
+	"Experimental Updates": [["christmas_theme","Christmas theme",true],["revamp_spine_anchor","Physical spine anchor (experimental)",true],["opti_full_graphics","Keep full mobile graphics",true],["opti_show_cpu","Performance overlay",false],["optimized_rendering","Optimized rendering",false],["experimental_ui","Experimental outline UI",true],["poly_blood","Low-poly fluid effects",true],["poly_wounds","Low-poly wound marks",true]],
 	"Audio": [["master_volume","Master volume",1.0,0.0,1.0,0.01],["gun_audio_db","Gun audio (dB)",-12.0,-40.0,0.0,1.0],["voice_enabled","Homer voices",true],["voice_volume","Voice volume (dB)",-12.0,-30.0,0.0,1.0]],
 	"General": [["menu_animation","Menu entrance animations",true],["homer_animation","Menu Fred wave",true]]}
 # Original Playroom 0.9.3 palette and sun; light energy is a Godot approximation.
@@ -98,9 +98,19 @@ func select_style(index:int)->void:
 	values.shader_style_id=shader_styles.entries[style_index()-STYLE_NAMES.size()].id if style_index()>=STYLE_NAMES.size() else ""
 func graphics_value(key:String)->Variant:
 	var value:Variant=_graphics_value_base(key)
+	if pc_performance_enabled():
+		match key:
+			"ssao","msaa","ui_blur","contact":return false
+			"render_scale":return minf(float(value),0.75)
+			"shadow_atlas":return 1
+			"shadow_distance":return minf(float(value),18.0)
+			"quality_mesh_lod":return maxf(float(value),2.0)
+			"quality_anisotropy":return 1
 	if mobile_profile and key=="render_scale" and not bool(values.get("opti_full_graphics",true)):
 		return minf(float(value),0.90)
 	return value
+func pc_performance_enabled()->bool:
+	return not mobile_profile and bool(values.get("pc_performance",false))
 func _style_environment()->Dictionary:
 	return shader_styles.environment_for(style_index()-STYLE_NAMES.size())
 func _graphics_value_base(key:String)->Variant:
@@ -143,10 +153,16 @@ func apply_filter(image:TextureRect)->void:
 		mat.shader=preload("res://assets/showcase/pastel_filter.gdshader")
 	elif style_index()>=STYLE_NAMES.size():
 		mat=shader_styles.material_for(style_index()-STYLE_NAMES.size(),"canvas_item")
+	if is_soft_studio() and bool(values.get("vignette",true)):
+		mat=ShaderMaterial.new()
+		var shader:=Shader.new()
+		shader.code="shader_type canvas_item; void fragment(){vec4 c=texture(TEXTURE,UV);float d=length((UV-vec2(0.5))*vec2(1.0,0.85));float edge=smoothstep(0.18,0.68,d);c.rgb=clamp(c.rgb*(1.075-0.245*edge),0.0,1.0);COLOR=c;}"
+		mat.shader=shader
 	image.material=mat
 func _apply_style_mesh(node:Node)->void:
 	if not is_instance_valid(node):return
-	if node.is_in_group("showcase_contact_ao") or node.is_in_group("placement_preview") or node.is_in_group("shadow19_internal") or node.name=="ScreenSpaceAO":return
+	if is_instance_valid(_style_root) and _style_root.map_graphics!=null and bool(_style_root.map_graphics.config.get("enabled",false)):return
+	if node.is_in_group("vehicle_color") or node.is_in_group("showcase_contact_ao") or node.is_in_group("placement_preview") or node.is_in_group("shadow19_internal") or node.name=="ScreenSpaceAO":return
 	if not node is GeometryInstance3D or node.material_overlay!=null:return
 	var base:Material
 	if node is MeshInstance3D and node.mesh!=null:base=node.get_active_material(0)
@@ -219,13 +235,14 @@ func reset()->void:
 	for key in awareness_defaults:values["awareness_"+key]=awareness_defaults[key]
 	for group in GROUPS:
 		for row in GROUPS[group]:values[row[0]]=row[2]
+	values.pc_performance=OS.has_feature("noavx")
 	if mobile_profile:
 		values.fps=30.0;values.render_scale=0.65;values.ui_blur=false;values.shadow_distance=14.0;values.fire_smoke=false;values.contact_foot=1.0;values.ssao=true
 		values.ambient=0.36;values.sun=0.60;values.fill=0.14;values.shadow_bias=0.09;values.normal_bias=0.65
 func save()->void:
 	var cfg:=ConfigFile.new()
 	for key in values:cfg.set_value("preferences",key,values[key])
-	cfg.set_value("meta","style_revision",1);cfg.set_value("meta","touch_size_percent_revision",1);cfg.set_value("meta","mobile_shading_revision",1);cfg.set_value("meta","contact_revision",1);cfg.set_value("meta","outdoor_revision",1);cfg.set_value("meta","shadow_revision",1);cfg.set_value("meta","awareness_revision",1);cfg.save(PATH)
+	cfg.set_value("meta","revamp_style_revision",1);cfg.set_value("meta","style_revision",1);cfg.set_value("meta","touch_size_percent_revision",1);cfg.set_value("meta","mobile_shading_revision",1);cfg.set_value("meta","contact_revision",1);cfg.set_value("meta","outdoor_revision",1);cfg.set_value("meta","shadow_revision",1);cfg.set_value("meta","awareness_revision",1);cfg.save(PATH)
 func get_value(key:String)->Variant:return values.get(key)
 func background()->Color:
 	if is_soft_studio():return Color.WHITE
@@ -301,7 +318,7 @@ func style_world(host)->void:
 			mesh.material_override=mesh.get_meta("playroom_block" if playroom else "sandbox_block")
 		if mesh!=null and mesh.has_meta("baseplate_block"):mesh.material_override=mesh.get_meta("baseplate_block")
 func apply_graphics(host)->void:
-	var quality_index:int=clampi(int(values.shadow_atlas),0,3)
+	var quality_index:int=clampi(int(graphics_value("shadow_atlas")),0,3)
 	var shadow_size:int=int(ProjectSettings.get_setting("rendering/lights_and_shadows/directional_shadow/size",4096)) if quality_index==0 else [0,1024,2048,4096][quality_index]
 	if shadow_size!=_quality_shadow_size:
 		RenderingServer.directional_shadow_atlas_set_size(shadow_size,true)
@@ -309,8 +326,8 @@ func apply_graphics(host)->void:
 	if is_instance_valid(host.render_view):
 		if _quality_initial_anisotropy<0:_quality_initial_anisotropy=int(host.render_view.anisotropic_filtering_level)
 		host.render_view.texture_mipmap_bias=float(values.texture_mip_bias)
-		host.render_view.mesh_lod_threshold=float(values.quality_mesh_lod)
-		var anisotropy:int=clampi(int(values.quality_anisotropy),0,4)
+		host.render_view.mesh_lod_threshold=float(graphics_value("quality_mesh_lod"))
+		var anisotropy:int=clampi(int(graphics_value("quality_anisotropy")),0,4)
 		host.render_view.anisotropic_filtering_level=_quality_initial_anisotropy if anisotropy==0 else anisotropy
 	if is_instance_valid(host.opti_perf_hud):host.opti_perf_hud.set_enabled(bool(values.get("opti_show_cpu",false)))
 	GlassUI.set_blur_enabled(bool(graphics_value("ui_blur")))
@@ -331,6 +348,7 @@ func apply_graphics(host)->void:
 	host.contact_shadow_fade=float(graphics_value("contact_fade"));host.contact_shadow_offset=float(graphics_value("contact_offset"));host.contact_shadow_height=float(graphics_value("contact_height"))
 	host.show_grid=bool(graphics_value("grid"));host.grid_visual.visible=host.show_grid and host.stage not in (["Room","Living City XXL","Radical Skate Park XL","Construct Complex XL"]+preload("res://scripts/playroom_maps.gd").NAMES);host._refresh_contact_tuning();host._set_screen_ao(not is_soft_studio() and bool(graphics_value("ssao")),mobile_profile)
 	host.render_scale=float(graphics_value("render_scale"));host.render_view.msaa_3d=Viewport.MSAA_4X if bool(graphics_value("msaa")) else Viewport.MSAA_DISABLED;host._resize_render()
+	if host.map_graphics!=null and (not host.map_graphics.config.is_empty() or not host.props.is_empty()):host.map_graphics.apply()
 
 func apply(host)->void:
 	apply_graphics(host)
@@ -356,9 +374,7 @@ func apply(host)->void:
 	if host.mobile_hud!=null:
 		host.mobile_hud.button_size=float(values.touch_size)/50.0;host.mobile_hud.opacity=float(values.touch_opacity);host.mobile_hud.left_handed=bool(values.touch_left);host.mobile_hud.configure(host.player_mode)
 	if host.runtime!=null and host.morpheme!=null:
-		host.morpheme.budget=int(values.morpheme_budget)
 		host.runtime.grab_length(host.grab_length)
-		if int(values.morpheme_mode)!=host.morpheme_mode:host._set_runtime_mode(int(values.morpheme_mode))
 		for id in host.agents:
 			host.runtime.muscle_strength(id,host.strength_scale);host.runtime.reaction_flags(id,host._effective_reaction_flags())
 	if host.injuries!=null:host.injuries.enabled=bool(values.injuries)

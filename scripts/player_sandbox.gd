@@ -21,6 +21,8 @@ var selected_prop: RigidBody3D
 var selected_body := -1
 var selected_part:int=-1
 var part_pins:Dictionary={}
+var pin_rotations:Dictionary={}
+var freeze_flash_shader:Shader
 var physics_distance := 3.0
 var ai_enabled := true
 var sprint := false
@@ -121,7 +123,9 @@ func spawn(role:String,at:Vector3=Vector3.INF,body:String="Average",team:int=0,c
 	role_weapon[id]=_find_weapon("pistol") if role in ["Sheriff","Criminal","Bomber"] else _npc_weapon(role) if role in ["Cop","Bandit","SWAT","Terrorist"] else -1
 	if role in ["Cop","Bandit","Sheriff","SWAT","Criminal","Terrorist","Bomber"]:_role_hat(id,"Cop" if role=="SWAT" else role)
 	if Fighters.PROFILES.has(role):Fighters.decorate(studio,id,role)
-	if role in ["Hero","Controlled Homer"]:hero=id
+	if role in ["Hero","Controlled Homer"]:
+		hero=id
+		if studio.catalog!=null:studio.agents[id].team=studio.catalog.player_team
 	else:undo_stack.append(["homer",id])
 	if brain.physical(id) and role!="Controlled Homer":
 		var tag:=Label3D.new();tag.font_size=30;tag.pixel_size=0.0025;tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED;tag.no_depth_test=false
@@ -210,7 +214,7 @@ func remove(id:int)->void:
 func clear()->void:
 	if studio.player_motion!=null:studio.player_motion.leave()
 	player_tools.reset()
-	brain.clear();weapon_fx.clear();part_pins.clear();selected_part=-1
+	brain.clear();weapon_fx.clear();part_pins.clear();pin_rotations.clear();selected_part=-1
 	hero_melee.clear();hero_queued=false;hero_combo=0
 	sense_positions.clear();sense_velocities.clear();roles.clear();brains.clear();pending.clear();last_attack.clear();role_weapon.clear();undo_stack.clear();hero=-1;selected_body=-1;selected_prop=null
 	simulation_time=0.0;ai_clock=0.0;held_fire_at=0.0
@@ -363,7 +367,7 @@ func _hit(id:int,attack:Dictionary)->void:
 	var chest:=Vector3(target_frames[70],target_frames[72],-target_frames[71])
 	var ray:Vector3=(chest-origin).normalized()
 	if armed:shot_feedback(id,origin,ray)
-	var pick:PackedFloat32Array=studio.runtime.ray_pick(other,origin,chest+ray*0.5)
+	var pick:PackedFloat32Array=studio._actor_ray_pick(other,origin,chest+ray*0.5)
 	if pick.size()!=4:return
 	q=Vector3(pick[1],pick[2],pick[3]);var part:int=int(pick[0])
 	if not armed and origin.distance_to(q)>0.85:return
@@ -447,7 +451,7 @@ func _hero_strike_contact(dt:float)->void:
 	var victim:int=-1;var best:float=INF;var hit:=Vector3.ZERO;var hit_part:int=-1
 	for other in roles:
 		if other==hero or not _alive(other):continue
-		var pick:PackedFloat32Array=studio.runtime.ray_pick(other,previous,now+movement.normalized()*0.065)
+		var pick:PackedFloat32Array=studio._actor_ray_pick(other,previous,now+movement.normalized()*0.065)
 		if pick.size()!=4:continue
 		var point:=Vector3(pick[1],pick[2],pick[3]);var distance:float=point.distance_to(previous)
 		if distance<best and _visible(previous,point):victim=other;best=distance;hit=point;hit_part=int(pick[0])
@@ -503,7 +507,7 @@ func player_attack(armed:bool,screen:Vector2=Vector2.INF)->void:
 		var distance_limit:=100.0
 		for id in roles:
 			if id==hero or not _alive(id):continue
-			var picked:PackedFloat32Array=studio.runtime.ray_pick(id,origin,origin+ray*40.0)
+			var picked:PackedFloat32Array=studio._actor_ray_pick(id,origin,origin+ray*40.0)
 			if picked.size()!=4:continue
 			var point:=Vector3(picked[1],picked[2],picked[3])
 			if origin.distance_to(point)<distance_limit and p.distance_to(point)<best and _visible(p,point):
@@ -522,13 +526,13 @@ func player_attack(armed:bool,screen:Vector2=Vector2.INF)->void:
 		studio._release_native_authority(hero)
 		studio.recovery.action(hero,name,studio.yaw)
 func tick(dt:float,move:Vector2)->void:
+	_tick_pin_rotation(dt)
 	simulation_time+=dt;ai_clock+=dt
 	_tick_reload(dt)
 	player_tools.limit_camera_input()
 	if studio.session_mode==5 and equipped=="Gun" and _alive(hero) and not studio.free_move and not studio.taxi_drive and studio.weapon_idx>=0 and (not brain.blocked(hero) or studio.recovery.shot_locked(hero)):
 		var held:bool=studio.mouse_down or "Attack" in studio.control_touches.values()
-		var model:String=FloatingWeapon.resolve_model(str(studio.runtime.weapon_name(studio.weapon_idx)))
-		if held and model in ["smg","ak47"] and simulation_time>=held_fire_at and not brain.player_fire_pending:
+		if held and simulation_time>=held_fire_at and not brain.player_fire_pending and FloatingWeapon.resolve_model(str(studio.runtime.weapon_name(studio.weapon_idx))) in ["smg","ak47"]:
 			held_fire_at=simulation_time+weapon_interval(studio.weapon_idx);brain.request_player_fire(Vector2.INF)
 	brain.tick(dt,move)
 	if studio.session_mode!=5:
@@ -540,10 +544,10 @@ func tick(dt:float,move:Vector2)->void:
 	player_tools.rotate_tick(dt)
 	var reevaluate:=ai_clock>=0.16
 	if reevaluate:ai_clock=0.0
-	for id in studio.agents.keys():
-		if studio._skate_owns(id) or brain.custom_rise.has(id):continue
-		if studio.click_walk_id==id and id!=hero:continue
+	for id in studio.agents:
 		if not roles.has(id) or studio.agents[id].has("lan_guest"):continue
+		if studio.click_walk_id==id and id!=hero:continue
+		if studio._skate_owns(id) or brain.custom_rise.has(id):continue
 		if studio.session_mode==5 and id==hero:
 			if brain.restrained.has(id):
 				studio.runtime.walk(id,0.0,0.0,studio.yaw);continue
@@ -636,6 +640,7 @@ func beam_tick()->void:
 func release_part_pin(id:int,part:int)->void:
 	if not part_pins.has(id) or not part_pins[id].has(part):return
 	if studio.agents.has(id):studio.runtime.release(id,part)
+	pin_rotations.erase(Vector2i(id,part))
 	part_pins[id].erase(part)
 	if part_pins[id].is_empty():part_pins.erase(id)
 func freeze_target(on:bool)->void:
@@ -652,6 +657,11 @@ func freeze_target(on:bool)->void:
 	if is_instance_valid(selected_prop):
 		if bool(selected_prop.get_meta("map_geometry",false)):studio._set_status("Map geometry stays anchored");return
 		selected_prop.freeze=on
+		if on:
+			selected_prop.linear_velocity=Vector3.ZERO
+			selected_prop.angular_velocity=Vector3.ZERO
+			for child in selected_prop.get_children():
+				if child is MeshInstance3D:_freeze_flash(child)
 		if not on:selected_prop.sleeping=false
 	elif studio.agents.has(selected_body) and selected_part>=0:
 		if not on:
@@ -664,9 +674,19 @@ func freeze_target(on:bool)->void:
 				studio._set_status("Native part pin failed");return
 			if not part_pins.has(selected_body):part_pins[selected_body]={}
 			part_pins[selected_body][selected_part]=anchor
+			var frames:PackedFloat32Array=studio.runtime.part_frames(selected_body)
+			var k:int=selected_part*7
+			if frames.size()>=k+7:
+				pin_rotations[Vector2i(selected_body,selected_part)]=studio.ZUP*Quaternion(frames[k+3],frames[k+4],frames[k+5],frames[k+6]).normalized()
+			_freeze_flash(studio.agents[selected_body].nodes[selected_part])
 		studio._set_status("Part anchored; other joints remain physical" if on else "Part anchor released");return
 	studio._set_status("Physgun: frozen" if on else "Physgun: released freeze")
 func rotate_target(axis:Vector3,angle:float)->void:
+	if studio.tool=="Move" and studio._holding():
+		var turn:=Basis(axis.normalized(),angle)
+		studio.revamp_move_basis=turn*studio.revamp_move_basis
+		studio.revamp_move_offset=turn*studio.revamp_move_offset
+		return
 	if player_tools.equipped():
 		player_tools.rotate(axis,angle);return
 	if is_instance_valid(studio.drag_prop):selected_prop=studio.drag_prop
@@ -747,7 +767,16 @@ func equip_pickup(id:int,body:RigidBody3D)->void:
 	if id==hero:return
 	if not studio.agents.has(id) or not is_instance_valid(body):return
 	var a:Dictionary=studio.agents[id]
-	if is_instance_valid(a.get("held_weapon_visual")):a["held_weapon_visual"].queue_free()
+	var incoming:int=int(body.get_meta("weapon_index",-1))
+	drop_held_weapons(id)
+	if body.has_meta("fighter_role"):
+		studio.props.erase(body);body.reparent(a.root,true);a["team_weapon"]=body
+		roles[id]=str(body.get_meta("fighter_role"))
+		var f:PackedFloat32Array=studio.runtime.part_frames(id)
+		if f.size()==147:Fighters.activate_grip(studio,id,body,20,f)
+		return
+	role_weapon[id]=incoming
+	if a.get("revamp_dummy",false):roles[id]="Fighter"
 	studio.props.erase(body)
 	body.freeze=true;body.freeze_mode=RigidBody3D.FREEZE_MODE_KINEMATIC
 	body.collision_layer=0;body.collision_mask=0
@@ -797,3 +826,52 @@ func update_held_weapon(id:int)->void:
 		if f.size()==147:Fighters.activate_grip(studio,id,a.held_weapon_visual,20,f)
 	Fighters.visual(studio,id)
 
+
+func spawn_melee_pickup(role:String,at:Vector3)->void:
+	if not Fighters.PROFILES.has(role) or not studio._can_add_prop(1):return
+	var root:Node3D=Fighters.pickup_model(role)
+	var body:=RigidBody3D.new();body.mass=1.2;studio.add_child(body);body.global_position=at+Vector3.UP*.25
+	body.set_meta("fighter_role",role);body.set_meta("fighter_slot","team_weapon");body.set_meta("kind","Melee weapon");body.set_meta("half",Vector3(.15,.15,.65));body.add_child(root)
+	for spec in root.get_meta("weapon_shapes",[]):
+		var shape:=BoxShape3D.new();shape.size=spec[0]
+		var col:=CollisionShape3D.new();col.shape=shape;body.add_child(col);col.position=spec[1]
+	studio.props.append(body);undo_stack.append(["prop",body])
+	for id in roles:
+		if _alive(id) and id!=hero and int(studio.agents[id].get("team",0))>0 and studio.runtime.center(id).distance_to(at)<1.1:
+			equip_pickup(id,body);break
+
+func _tick_pin_rotation(dt:float)->void:
+	for key in pin_rotations.keys():
+		if not studio.agents.has(key.x) or not part_pins.has(key.x) or not part_pins[key.x].has(key.y):
+			pin_rotations.erase(key)
+			continue
+		var f:PackedFloat32Array=studio.runtime.part_frames(key.x)
+		var j:int=key.y*7
+		if f.size()<j+7:continue
+		var q:Quaternion=studio.ZUP*Quaternion(f[j+3],f[j+4],f[j+5],f[j+6]).normalized()
+		var error:Quaternion=(pin_rotations[key]*q.inverse()).normalized()
+		if error.w<0.0:error=-error
+		var angle:float=error.get_angle()
+		if angle<0.002:continue
+		var axis:Vector3=error.get_axis()
+		var p:=Vector3(f[j],f[j+2],-f[j+1])
+		var d:Dictionary=studio.agents[key.x].rig[key.y]
+		var arm:Vector3=axis.cross(Vector3.UP if absf(axis.y)<0.9 else Vector3.RIGHT).normalized()*maxf(0.05,float(d.radius))
+		var impulse:Vector3=axis.cross(arm).normalized()*clampf(angle*float(d.mass)*dt*35.0,0.0,3.0)
+		studio.runtime.impulse(key.x,key.y,p+arm,impulse)
+		studio.runtime.impulse(key.x,key.y,p-arm,-impulse)
+func _freeze_flash(node:MeshInstance3D)->void:
+	if node.mesh==null:return
+	if freeze_flash_shader==null:
+		freeze_flash_shader=Shader.new()
+		freeze_flash_shader.code="shader_type spatial; render_mode unshaded,cull_front,blend_mix,depth_draw_never; uniform float opacity=1.0; void vertex(){VERTEX+=NORMAL*0.006;} void fragment(){ALBEDO=vec3(0.72,0.91,1.0);ALPHA=opacity;}"
+	var shell:=MeshInstance3D.new()
+	shell.mesh=node.mesh
+	shell.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat:=ShaderMaterial.new()
+	mat.shader=freeze_flash_shader
+	shell.material_override=mat
+	node.add_child(shell)
+	var tween:=shell.create_tween()
+	tween.tween_method(func(v:float):mat.set_shader_parameter("opacity",v),1.0,0.0,0.65)
+	tween.tween_callback(shell.queue_free)

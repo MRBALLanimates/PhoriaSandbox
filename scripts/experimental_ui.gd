@@ -44,6 +44,10 @@ var speed_open:=false
 var category:="Settings"
 var slide:=1.0
 var rail_tween:Tween
+var revamp_buttons:Dictionary={}
+var revamp_open:=false
+var revamp_slide:=0.0
+var revamp_tween:Tween
 var menu_tween:Tween
 var menu_fraction:=0.0
 var enabled_now:=false
@@ -189,6 +193,11 @@ func build(root:Control)->void:
 		exp_tools[name]=_exp_button(layer,name,name,_tool.bind(name),true,false,{"Grab":"Grab tuning","Shoot":"Gun tuning","Push":"Push tuning"}.get(name,""));exp_tools[name].toggle_mode=true
 	for key in exp_controls:exact_button(exp_controls[key],str(key).to_lower())
 	for i in range(MAIN_TOOLS.size()):exact_button(exp_tools[MAIN_TOOLS[i]],"rail_"+str(i))
+	revamp_buttons["+"]=_exp_button(layer,"+","",_revamp_toggle)
+	for name in ["Balloon","Rope","Move","Resize","Explosion"]:
+		var b:=_exp_button(layer,name,"",_revamp_select.bind(name),false,false,name+" tuning" if name in ["Explosion","Balloon","Rope"] else "")
+		b.text="";b.icon=load("res://assets/ui/revamp/"+name.to_lower()+".svg");b.expand_icon=true;b.toggle_mode=true
+		revamp_buttons[name]=b
 	speed_panel=PanelContainer.new();layer.add_child(speed_panel);speed_panel.add_theme_stylebox_override("panel",panel_style.duplicate());speed_rows=VBoxContainer.new();speed_panel.add_child(speed_rows)
 	for rate in SPEEDS:_exp_button(speed_rows,str(rate)+"×","",_speed.bind(float(rate)),false,true)
 	_build_tool_tuning()
@@ -203,6 +212,14 @@ func _speed(rate:float)->void:
 	host.speed=rate;speed_open=false;refresh()
 func _toggle_speed()->void:
 	speed_open=not speed_open;refresh()
+func _revamp_select(name:String)->void:
+	host._set_tool(name)
+func _revamp_toggle()->void:
+	revamp_open=not revamp_open
+	if revamp_tween!=null and revamp_tween.is_valid():revamp_tween.kill()
+	revamp_tween=layer.create_tween();revamp_tween.tween_method(_revamp_progress,revamp_slide,1.0 if revamp_open else 0.0,0.22)
+func _revamp_progress(v:float)->void:
+	revamp_slide=v;_positions()
 func _toggle_rail()->void:
 	_close_tool_tuning()
 	tools_open=not tools_open
@@ -523,6 +540,14 @@ func _positions()->void:
 		var b:Button=exp_tools[MAIN_TOOLS[i]];var reveal:float=clampf(slide*1.6-float(i)*0.12,0,1);b.visible=reveal>0.02;b.modulate.a=reveal
 		_place_exp(b,Vector2(w-74*k,(77+63*i*reveal)*k),Vector2(74,63)*k)
 		b.add_theme_constant_override("icon_max_width",maxi(10,roundi(20*k)))
+	var cube:float=44*k
+	var idx:int=0
+	for name in revamp_buttons:
+		var b:Button=revamp_buttons[name]
+		b.visible=host.session_mode==0 and slide>0.95 and (idx==0 or revamp_slide>0.02)
+		b.modulate.a=1.0 if idx==0 else revamp_slide
+		_place_exp(b,Vector2(w-74*k-cube-5*k,(77*k)+idx*(cube+5*k)*revamp_slide),Vector2.ONE*cube)
+		idx+=1
 	_position_tool_tuning()
 	speed_panel.position=Vector2(w-158*k,79*k);speed_panel.size=Vector2(72,0);speed_panel.visible=speed_open
 func layout(root:Control,is_hidden:bool)->void:
@@ -567,17 +592,19 @@ func refresh()->void:
 	exp_controls.Fighting.icon=preload("res://assets/ui/polished/fighting_off.svg") if host.fighting_disabled else preload("res://assets/ui/polished/fighting.svg")
 	speed_panel.visible=speed_open
 	for name in exp_tools:exp_tools[name].set_pressed_no_signal(host.tool==name)
+	for name in revamp_buttons:
+		if name!="+":revamp_buttons[name].set_pressed_no_signal(host.tool==name)
 func covers(pos:Vector2)->bool:
 	if not enabled():return super.covers(pos)
 	if not is_instance_valid(layer) or not layer.is_visible_in_tree():return false
-	for b in exp_controls.values()+exp_tools.values()+[menu_panel,speed_panel,tuning_panel]:
+	for b in exp_controls.values()+exp_tools.values()+revamp_buttons.values()+[menu_panel,speed_panel,tuning_panel]:
 		if b.is_visible_in_tree() and Rect2(Vector2.ZERO,b.size).has_point(b.get_global_transform_with_canvas().affine_inverse()*pos):return true
 	return false
 
 # Borrow the real tuning page: callbacks, weapon choices and values stay shared.
 func _position_tool_tuning()->void:
 	if not is_instance_valid(tuning_panel) or not tuning_panel.visible:return
-	var anchor:Button=exp_tools.get(tuning_tool,exp_tools.Grab)
+	var anchor:Button=revamp_buttons.get(tuning_tool,exp_tools.get(tuning_tool,exp_tools.Grab))
 	var width:float=minf(270.0,maxf(170.0,layer.size.x-anchor.size.x-18.0))
 	tuning_panel.size=Vector2(width,minf(350.0,layer.size.y-16.0))
 	tuning_panel.position=Vector2(maxf(4.0,anchor.position.x-tuning_panel.size.x-8.0),clampf(anchor.position.y,8.0,maxf(8.0,layer.size.y-tuning_panel.size.y-8.0)))
@@ -592,10 +619,10 @@ func _build_tool_tuning()->void:
 	tuning_slot=VBoxContainer.new();tuning_slot.size_flags_vertical=Control.SIZE_EXPAND_FILL;col.add_child(tuning_slot)
 	tuning_panel.hide()
 func _toggle_tool_tuning(name:String)->void:
-	if tuning_panel.visible and tuning_tool=={"Grab tuning":"Grab","Gun tuning":"Shoot","Push tuning":"Push"}.get(name,"Grab"):
+	if tuning_panel.visible and tuning_tool=={"Grab tuning":"Grab","Gun tuning":"Shoot","Push tuning":"Push","Balloon tuning":"Balloon","Rope tuning":"Rope","Explosion tuning":"Explosion"}.get(name,"Grab"):
 		_close_tool_tuning();return
 	_close_tool_tuning();_close_menu();speed_open=false
-	tuning_tool={"Grab tuning":"Grab","Gun tuning":"Shoot","Push tuning":"Push"}.get(name,"Grab")
+	tuning_tool={"Grab tuning":"Grab","Gun tuning":"Shoot","Push tuning":"Push","Balloon tuning":"Balloon","Rope tuning":"Rope","Explosion tuning":"Explosion"}.get(name,"Grab")
 	_tool(tuning_tool)
 	var page:Control=host.drawer_tabs.get_tab_control(host.tab_index[name])
 	tuning_page=page.get_child(0);tuning_home=tuning_page.get_parent();tuning_home_index=tuning_page.get_index()

@@ -69,7 +69,7 @@ const ACCENT=Color(0.48,0.74,0.96)
 func setup(studio,config)->void:
 	host=studio;settings=config;layer=100
 	launch_map=str(settings.values.map);if_not_map()
-	launch_mode=clampi(int(settings.values.mode),0,5)
+	launch_mode=clampi(int(settings.values.mode),0,6)
 	if launch_mode==1:launch_mode=5
 	ui_theme=_theme()
 	root=Control.new();root.theme=ui_theme;add_child(root);root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -373,10 +373,10 @@ func _change(key:String,value:Variant)->void:
 func _apply_preferences()->void:
 	settings.apply(host);_apply_catalog_skin();hero.refresh();settings.apply_filter(hero_image);root.get_node("Background").color=settings.background();hero_view.msaa_3d=Viewport.MSAA_4X if bool(settings.graphics_value("msaa")) else Viewport.MSAA_DISABLED
 func _credits()->void:
-	var v:=_scroll(content);_label(v,"PHORIA:SANDBOX",32);_label(v,"Original Delirium project — PVCPC\nIndependent Godot sandbox adaptation\nNative physics and animation research\nSkate 3 and GTA IV are separate original works. This project is not endorsed by their publishers.",19);_label(v,"Engine: Godot 4\nThird-party licenses and source notes are included in the project archive.",17)
+	var v:=_scroll(content);_label(v,"PHORIA:SANDBOX",32);_label(v,"Original Delirium project — PVCPC\nIndependent Godot sandbox adaptation\nNative physics and animation research\nEuphorica — inspiration for the Modern Fred character model.\nSkate 3 and GTA IV are separate original works. This project is not endorsed by their publishers.",19);_label(v,"Engine: Godot 4\nThird-party licenses and source notes are included in the project archive.",17)
 	if launched:_button(content,"Resume game",_resume)
 func _updates()->void:
-	var v:=_scroll(content);_label(v,"3.8.0 — The community update!!",28);_label(v,"New Workshop, Playroom and Physical Homer multiplayer, directional player avatars, grab outlines and a reworked server browser.",19);_label(v,"Presentation rework",22);_label(v,"New branded intro and map transitions\nNative physical menu Fred (AI disabled)\nShared studio lighting and pale floor\nPersistent graphics, controls, physics and reaction preferences\nExisting Sandbox Player, combat, emotes and native gameplay retained",19)
+	var v:=_scroll(content);_label(v,"Playroom Revamp",28);_label(v,"Expanded geometry and fun objects, secondary physics tools, balloons, ropes, precise move, resize and explosions. Dummy teams, independent AI and chat, ambient social behavior and civilian fear reactions. Experimental physical spine anchor. Euphoria Studio default.",19);_label(v,"3.8.0 — The community update!!",28);_label(v,"New Workshop, Playroom and Physical Homer multiplayer, directional player avatars, grab outlines and a reworked server browser.",19);_label(v,"Presentation rework",22);_label(v,"New branded intro and map transitions\nNative physical menu Fred (AI disabled)\nShared studio lighting and pale floor\nPersistent graphics, controls, physics and reaction preferences\nExisting Sandbox Player, combat, emotes and native gameplay retained",19)
 	_label(v,"Previous: Weapon aim & physical contact\nOffboard emotes, selection-space reconstruction, walking polish and AI recovery.",17)
 	if launched:_button(content,"Resume game",_resume)
 func _build_overlay()->void:
@@ -472,6 +472,16 @@ func _responsive()->void:
 	else:ui_theme.default_font_size=18;panel.offset_right=-32
 	if dark_catalog_theme!=null:dark_catalog_theme.default_font_size=ui_theme.default_font_size
 func _process(dt:float)->void:
+	if is_instance_valid(panel):
+		if snow_cap_material==null:
+			snow_cap_material=ShaderMaterial.new()
+			var shader:=Shader.new()
+			shader.code="shader_type canvas_item; void fragment(){float x=UV.x;float n=sin(x*39.0)+0.4*sin(x*91.0);float top=0.12+0.05*n;float bottom=0.68+0.11*n;float a=smoothstep(top-0.05,top+0.05,UV.y)*(1.0-smoothstep(bottom-0.05,bottom+0.05,UV.y));a*=smoothstep(0.0,0.04,x)*(1.0-smoothstep(0.96,1.0,x));vec3 c=mix(vec3(1.0),vec3(0.75,0.84,0.91),smoothstep(0.42,0.82,UV.y));COLOR=vec4(c,a);}"
+			snow_cap_material.shader=shader
+		snow_refresh-=dt
+		if snow_refresh<=0.0:
+			snow_refresh=0.25
+			_catalog_snow(panel,catalog_dark and bool(settings.values.get("christmas_theme",true)))
 	if host!=null and host.lan!=null and is_instance_valid(host.lan.internet):
 		host.lan.internet.browser_open=active_tab=="Multiplayer" and is_instance_valid(root) and root.visible
 	if active_tab=="Multiplayer" and is_instance_valid(lan_status) and host.lan!=null:
@@ -527,7 +537,7 @@ func _show_host_room()->void:
 	_label(v,"Server name",16)
 	lan_name=LineEdit.new();lan_name.text="Phoria:Sandbox";lan_name.max_length=40;v.add_child(lan_name)
 	_label(v,"Game mode",16)
-	var game_mode:=OptionButton.new();game_mode.custom_minimum_size.y=44;game_mode.add_item("Sandbox",5);game_mode.add_item("Playroom",0);game_mode.add_item("Physical Homer",2);game_mode.add_item("Skate 3",4);v.add_child(game_mode)
+	var game_mode:=OptionButton.new();game_mode.custom_minimum_size.y=44;game_mode.add_item("Sandbox",6);game_mode.add_item("Sandbox Player Mode",5);game_mode.add_item("Playroom",0);game_mode.add_item("Physical Homer",2);game_mode.add_item("Skate 3",4);v.add_child(game_mode)
 	_label(v,"Map",16)
 	var map_picker:=OptionButton.new();map_picker.custom_minimum_size.y=44;v.add_child(map_picker)
 	for map_name in MAPS:
@@ -591,7 +601,7 @@ func _refresh_lan_list()->void:
 		var d:Dictionary=host.lan.discovered[key]
 		var address:String=d["address"];var p:int=d["port"]
 		var row:=HBoxContainer.new();lan_results.add_child(row)
-		var label:=_label(row,"%s · %s · %d/4"%[d["name"],host.SESSION_NAMES[clampi(int(d.get("mode",5)),0,5)],d["players"]],14);label.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		var label:=_label(row,"%s · %s · %d/4"%[d["name"],host.SESSION_NAMES[clampi(int(d.get("mode",5)),0,6)],d["players"]],14);label.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		var b:=_button(row,"Join",func():lan_address.text=address;lan_port.value=p;host.lan.join_room(address,p));b.disabled=int(d["players"])>=4
 func _host_lan(mode:int=5)->void:
 	if busy or host.lan==null:return
@@ -649,3 +659,22 @@ func _animation_action(id:int,path:String)->void:
 		var dialog:=ConfirmationDialog.new();dialog.dialog_text="Delete this saved animation?";root.add_child(dialog);dialog.confirmed.connect(func():DirAccess.remove_absolute(ProjectSettings.globalize_path(path));DirAccess.remove_absolute(ProjectSettings.globalize_path(path+".png"));_switch_tab("Animator"));dialog.popup_centered()
 func _open_animation(path:String,export_kind:String)->void:
 	animation_launch_path=path;animation_export=export_kind;launch_mode=3;_launch()
+
+# Individual snow caps follow the catalog controls, never the branding or screen.
+var snow_cap_material:ShaderMaterial
+var snow_refresh:float=0.0
+func _catalog_snow(node:Node,enabled:bool)->void:
+	if node is ColorRect and node.name=="ChristmasSnowCap":return
+	if node is Button or node is PanelContainer or node is Panel:
+		var cap:ColorRect=node.get_node_or_null("ChristmasSnowCap") as ColorRect
+		if enabled and cap==null:
+			cap=ColorRect.new()
+			cap.name="ChristmasSnowCap"
+			cap.mouse_filter=Control.MOUSE_FILTER_IGNORE
+			cap.material=snow_cap_material
+			node.add_child(cap)
+			cap.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+			cap.offset_left=2.0;cap.offset_right=-2.0
+			cap.offset_top=-4.0;cap.offset_bottom=7.0
+		if cap!=null:cap.visible=enabled
+	for child in node.get_children():_catalog_snow(child,enabled)

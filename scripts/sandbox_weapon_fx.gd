@@ -84,4 +84,10 @@ func _sound_profile(family_name:String,variant:int)->AudioStreamWAV:
 	var wav:=AudioStreamWAV.new();wav.format=AudioStreamWAV.FORMAT_16_BITS;wav.mix_rate=sr;wav.stereo=false;wav.data=bytes
 	return wav
 func audio(origin:Vector3,family_name:String,volume:float)->void:
-	if host.impact_response!=null:host.impact_response.sounds.play(family_name,origin,volume)
+	var player:=AudioStreamPlayer3D.new()
+	player.stream=preload("res://assets/sfx/revamp_gunshot.mp3")
+	player.volume_db=volume
+	player.pitch_scale=float({"pistol":1.12,"smg":1.24,"shotgun":0.82,"rifle":1.0,"heavy":0.72}.get(family_name,1.0))
+	player.max_polyphony=1
+	host.add_child(player);player.global_position=origin
+	player.finished.connect(player.queue_free);player.play()

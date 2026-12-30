@@ -32,7 +32,7 @@ func _init(owner)->void:
 		var data:Variant=JSON.parse_string(FileAccess.get_file_as_string(LEARN_FILE))
 		if data is Dictionary:role_skills=data
 func eligible(id:int)->bool:
-	return id!=sandbox.hero and sandbox.brains.has(id) and sandbox._alive(id) and brain.physical(id) and not host.agents[id].has("lan_guest") and not host._skate_owns(id)
+	return bool(host.agents.get(id,{}).get("dummy_chat",true)) and id!=sandbox.hero and sandbox.brains.has(id) and sandbox._alive(id) and brain.physical(id) and not host.agents[id].has("lan_guest") and not host._skate_owns(id)
 func mind(id:int)->Dictionary:
 	if not minds.has(id):
 		var p:Dictionary=brain._personality(id)
@@ -327,6 +327,7 @@ func _refresh_history()->void:
 	for turn in minds[selected].history:lines.append(str(turn[0])+": "+str(turn[1]))
 	transcript.text="\n\n".join(lines);transcript.scroll_to_line(maxi(0,transcript.get_line_count()-1))
 func open(id:int)->void:
+	if not host.agents.get(id,{}).get("dummy_chat",true):return
 	if not eligible(id) or not is_instance_valid(panel):return
 	selected=id;var m:Dictionary=mind(id);m["chat_until"]=clock+12.0;panel.show();button.hide();host._end_pointer();host.mouse_down=false;host.orbit_mouse=false;sandbox.player_tools.fire_held=false;host.stick=Vector2.ZERO;host.touch_stick=Vector2.ZERO;Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
 	if m.history.is_empty():speak(id,"hello","",true)
@@ -372,7 +373,7 @@ func ui_tick()->void:
 			continue
 		var pos:Vector2=_screen(id)
 		var visible:bool=pos.is_finite() and Rect2(Vector2.ZERO,overlay.size).has_point(pos)
-		if visible and dist<5.0 and not active() and dist<best and sandbox._visible(origin+Vector3.UP*.2,host.runtime.center(id)+Vector3.UP*.2):nearby=id;best=dist
+		if host.agents[id].get("dummy_chat",true) and visible and dist<5.0 and not active() and dist<best and sandbox._visible(origin+Vector3.UP*.2,host.runtime.center(id)+Vector3.UP*.2):nearby=id;best=dist
 		if visible and wants_bubble:
 			bubble_count+=1
 			if not bubbles.has(id):

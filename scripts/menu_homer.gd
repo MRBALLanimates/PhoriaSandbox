@@ -3,6 +3,11 @@ extends Node3D
 const WaveMotion=preload("res://scripts/homer_wave.gd")
 const Face=preload("res://scripts/face.gd")
 const FredSkin=preload("res://scripts/fred_skin.gd")
+const ModernFred=preload("res://scripts/modern_fred.gd")
+var lan=null
+var modern_profile
+var santa_hat: Node3D
+var modern_actor:Dictionary={}
 const ZUP=Quaternion(Vector3.RIGHT,-PI/2.0)
 var runtime
 var actor:int=-1
@@ -60,6 +65,9 @@ func setup(settings,native_runtime,definition:Array,skin=null)->void:
 	blob=MeshInstance3D.new();blob.mesh=shadow;blob.material_override=shadow_mat;blob.position=Vector3(0,0.012,0);blob.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;add_child(blob)
 	camera=Camera3D.new();camera.projection=Camera3D.PROJECTION_ORTHOGONAL;camera.size=2.9;camera.position=Vector3(0.4,1.32,4.4);add_child(camera);camera.look_at(Vector3(0,0.96,0));camera.current=true
 	if skin==null:skin=FredSkin.new(null)
+	modern_profile=ModernFred.new(self)
+	var modern_ready:bool=false
+	if modern_ready:skin=modern_profile
 	fred_visual=skin.ready_meshes()
 	for i in range(rig.size()):
 		var p:Dictionary=rig[i];var m:=MeshInstance3D.new()
@@ -75,12 +83,17 @@ func setup(settings,native_runtime,definition:Array,skin=null)->void:
 		m.transform=Transform3D(Basis(ZUP*Quaternion(r[0],r[1],r[2],r[3]).normalized()),Vector3(at[0],at[2],-at[1]))
 	if fred_visual:features=skin.attach_eyes(parts[12],rig[12])
 	else:features=face.create(self);face.brows=false
+	if modern_ready:
+		modern_actor={"nodes":parts,"rig":rig,"face":features}
+		modern_profile.fit(modern_actor)
 	refresh()
 	home_heading=atan2(-camera.position.x,-camera.position.z)
 	if runtime!=null:
 		var left:Array=rig[1].frame.pos;var right:Array=rig[4].frame.pos
 		var rest_heading:float=atan2(float(right[1])-float(left[1]),float(right[0])-float(left[0]))
-		actor=int(runtime.spawn(Vector3(0,0.015,0),wrapf(home_heading-rest_heading,-PI,PI)))
+		if modern_ready:
+			actor=modern_profile.spawn_native(Vector3(0,0.015,0),"Average",PackedFloat32Array(),modern_actor)
+		if actor<0:actor=int(runtime.spawn(Vector3(0,0.015,0),wrapf(home_heading-rest_heading,-PI,PI)))
 		if actor>=0:
 			runtime.reaction_flags(actor,0)
 			runtime.muscle_strength(actor,1.0)
@@ -95,6 +108,7 @@ func frame_preview(aspect:float)->void:
 	if camera==null:return
 	camera.h_offset=camera.size*aspect*0.265;camera.v_offset=0.35
 func refresh()->void:
+	_update_santa_hat()
 	if env==null:return
 	config.lighting(env,key,fill,floor_mat)
 	for node in parts:config.material(node.material_override)
@@ -232,9 +246,43 @@ func _render_native()->void:
 	for i in range(21):
 		var j:int=i*7;var q:=Quaternion(f[j+3],f[j+4],f[j+5],f[j+6]).normalized()
 		parts[i].transform=Transform3D(Basis(ZUP*q),_p(f,i))
+	if not modern_actor.is_empty():modern_profile.pose(modern_actor,actor)
 	var center:Vector3=parts[0].position
 	blob.position=Vector3(center.x,0.012,center.z)
 	_render_face()
 func _render_face()->void:
 	if parts.size()!=21 or fred_visual:return
 	face.update(features,parts[12].transform,rig[12],float(rig[12].radius),Vector3.ZERO,false,clock,0.0,Vector3.ZERO,false,0.0,Vector4(0,0,0,0.25))
+
+func _update_santa_hat()->void:
+	if parts.size() != 21: return
+	if not is_instance_valid(santa_hat):
+		santa_hat = Node3D.new()
+		parts[12].add_child(santa_hat)
+		var bounds: AABB = parts[12].mesh.get_aabb()
+		var r: float = maxf(bounds.size.x,bounds.size.z)*0.57
+		santa_hat.position = Vector3(bounds.get_center().x,bounds.end.y-r*0.10,bounds.get_center().z)
+		var cone := CylinderMesh.new()
+		cone.bottom_radius = r
+		cone.top_radius = r*0.04
+		cone.height = r*1.9
+		_hat_piece(cone,Color(0.85,0.035,0.06),Vector3.UP*r*0.95)
+		var brim := CylinderMesh.new()
+		brim.top_radius = r*1.08
+		brim.bottom_radius = r*1.08
+		brim.height = r*0.28
+		_hat_piece(brim,Color.WHITE,Vector3.ZERO)
+		var pom := SphereMesh.new()
+		pom.radius = r*0.23
+		pom.height = r*0.46
+		_hat_piece(pom,Color.WHITE,Vector3.UP*r*1.9)
+	santa_hat.visible = bool(config.values.get("christmas_theme",true))
+func _hat_piece(mesh: Mesh, color: Color, at: Vector3)->void:
+	var piece := MeshInstance3D.new()
+	piece.mesh = mesh
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.roughness = 1.0
+	piece.material_override = mat
+	santa_hat.add_child(piece)
+	piece.position = at

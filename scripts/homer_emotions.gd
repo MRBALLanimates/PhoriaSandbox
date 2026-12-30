@@ -54,6 +54,7 @@ func on_aim(shooter:int,victim:int)->void:
 	var cover:Vector3=person-dir.normalized()*0.80
 	var winner:int=-1;var best:float=0.0
 	for id in sandbox.brains:
+		if host.agents.get(id,{}).get("revamp_dummy",false) and (int(host.agents[id].get("team",0))!=0 or shooter!=sandbox.hero):continue
 		if id in [shooter,victim,sandbox.hero] or not brain.physical(id) or brain.blocked(id) or brain.actions.has(id) or brain.restrained.has(id):continue
 		if not brain.host.recovery.feet_supported(id):continue
 		var b:Dictionary=sandbox.brains[id]

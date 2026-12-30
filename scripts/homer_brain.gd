@@ -170,7 +170,7 @@ func remove(id:int)->void:
 	for other in actions.keys():
 		if int(actions[other].get("target",-1))==id:finish(other)
 func physical(id:int)->bool:
-	return living.has(id) or (host.mechanisms!=null and host.mechanisms.chips.has(id) and host.session_mode not in [3,4] and not (host.lan!=null and (host.lan.ready_for_clients or host.lan.world_ready))) or sandbox.roles.get(id,"Homer") in ["Homer AI","Civilian","Cop","Bandit","Sheriff","Controlled Homer","Mutated Homer","Distorted Homer"] or Fighters.PROFILES.has(str(sandbox.roles.get(id,"")))
+	return host.agents.get(id,{}).get("animated_npc",false) or living.has(id) or (host.mechanisms!=null and host.mechanisms.chips.has(id) and host.session_mode not in [3,4] and not (host.lan!=null and (host.lan.ready_for_clients or host.lan.world_ready))) or sandbox.roles.get(id,"Homer") in ["Homer AI","Civilian","Cop","Bandit","Sheriff","Controlled Homer","Mutated Homer","Distorted Homer"] or Fighters.PROFILES.has(str(sandbox.roles.get(id,"")))
 func blocked(id:int)->bool:
 	return not sandbox._alive(id) or host.drag_id==id or host.recovery.frozen.has(id) or host.recovery.shot_locked(id) or host.recovery.rising(id) or host.freefall_actors.has(id) or (host.runtime.task_running(id) and not actions.has(id)) or (id!=sandbox.hero and host.runtime.is_fallen(id) and not host.runtime.is_balancing(id)) or host._awareness_busy(id) or host._native_owns(id) or host.taxi_holds.has(id) or (host.injuries!=null and host.injuries.owns(id))
 func _pair(a:int,b:int)->String:return "%d:%d"%[mini(a,b),maxi(a,b)]
@@ -201,6 +201,12 @@ func finish(id:int)->void:
 	if not actions.has(id):return
 	var previous:Dictionary=actions[id]
 	var kind:String=previous["kind"];actions.erase(id)
+	if previous.get("rear_hold",false):
+		var other:int=previous.target
+		if restrained.get(other,-1)==id:restrained.erase(other)
+		for actor in [id,other]:
+			if host.agents.has(actor) and not host.recovery.shot_locked(actor) and not host._awareness_busy(actor):
+				host.runtime.stable_combat(actor,PackedFloat32Array(),PackedFloat32Array(),2,.35)
 	if previous.get("standoff",false):living.end_standoff(id)
 	if kind in ["Push prop","Lift prop","Kick prop"]:
 		var success:bool=bool(previous.get("contact",false)) and float(previous.get("progress",0.0))>.06
@@ -260,6 +266,8 @@ func _stop_learned(id:int)->void:
 		learned.erase(id)
 		if host.agents.has(id):host.runtime.learned_walk(id,"",1.0)
 func move(id:int,stick:Vector2,heading:float,run:bool)->void:
+	if host.agents.get(id,{}).get("animated_npc",false):
+		return # The direct NPC tick below is the sole locomotion owner.
 	if blocked(id) or actions.has(id):return
 	if host.injuries!=null:
 		var mobility:float=host.injuries.mobility(id)
@@ -669,6 +677,7 @@ func _melee_contact(target:int,part:int,hit:Vector3,impulse:Vector3,hand_speed:f
 	# Physical contact always transmits an impulse to the actual hit part. No
 	# per-punch melee task, no automatic animation cancellation on a routine hit.
 	if living.motion.owns(target) or living.motion.seated_actors.has(target):living.motion.physical_interrupt(target)
+	if host.agents.get(target,{}).get("animated_npc",false):host.recovery.npc_release(target)
 	# Preserve full original physical impulse; only an actual guard absorbs contact.
 	host.runtime.impulse(target,part,hit,impulse*(0.68 if guard else 1.0))
 	var trained:bool=Fighters.PROFILES.has(str(sandbox.roles.get(target,"")))
@@ -697,6 +706,7 @@ func _melee_contact(target:int,part:int,hit:Vector3,impulse:Vector3,hand_speed:f
 	if host.impact_fx!=null:
 		host.impact_fx.emit_blunt(hit,-impulse.normalized(),hand_speed)
 		host.impact_fx.wound_impact(target,part,hit,-impulse.normalized(),impulse.length()*0.08)
+	if hard and contact_kind=="Punch" and host.blood_enabled and host.impact_fx!=null and Fighters.Boxing.eligible(self,source):host.impact_fx.emit(hit,-impulse.normalized(),6)
 	if hard and host.damage_mode and host.injuries!=null and host.agents.has(source) and sandbox.roles.get(source,"")=="Distorted Homer" and sandbox._alive(target):
 		# Exceptional game attack damage follows the actual registered contact.
 		host.injuries.hit(target,part,hit,damage*2.0,true)
@@ -965,6 +975,9 @@ func _action_tick(id:int,dt:float)->void:
 		if own.distance_to(at)>(12.0 if kind in ["Gun aim","Threaten"] else 3.0 if kind=="Punch" else 2.2) and kind not in ["Tackle","Arrest","Grapple"]:finish(id);return
 	var dir:=Vector3(at.x-own.x,0,at.z-own.z).normalized()
 	if dir.length_squared()<0.01:dir=Vector3(-sin(heading),0,-cos(heading))
+	if a.get("rear_hold",false):
+		if tf.size()!=147:finish(id);return
+		Fighters.Boxing.tick(self,id,a,f,tf,dt);return
 	if kind=="Punch":
 		# Keep lower-body stepping alive while upper-body strike targets drive the arms.
 		var strike_heading:float=atan2(-dir.x,-dir.z) if target>=0 else host.yaw if id==sandbox.hero else heading
@@ -990,6 +1003,9 @@ func _action_tick(id:int,dt:float)->void:
 		# Accelerate the physical extension, not merely the cooldown.
 		var phase:float=lerpf(0.0,0.30,progress/0.30) if progress<0.30 else (lerpf(0.30,0.76,(progress-0.30)/0.24) if progress<0.54 else lerpf(0.76,1.0,(progress-0.54)/0.46))
 		var sampled:PackedFloat32Array=host.recovery._sample(a["clip"],phase)
+		if host.agents[id].get("animated_npc",false):
+			var direct:PackedFloat32Array=host.recovery.npc_sample(host.character_profile,"free/punch_left" if int(a.hand)==16 else "free/punch",phase)
+			if direct.size()==147:sampled=direct
 		var turn:=Quaternion(Vector3(0,0,1),atan2(-dir.x,-dir.z)-host.recovery._body_heading(sampled))
 		var out:PackedFloat32Array=host.recovery._placed(sampled,host.recovery._p(f,0)-turn*host.recovery._p(sampled,0),turn)
 		# Relative upper-body angle targets only, no animation_pose or animated flag.
@@ -1042,11 +1058,29 @@ func _action_tick(id:int,dt:float)->void:
 			a.duration=maxf(float(a.duration),t+0.40);return
 		var can_see:bool=sandbox._visible(_p(f,12),_p(tf,10))
 		a["lost_view"]=maxf(0.0,float(a.get("lost_view",0.0))+(dt if not can_see else -dt*3.0))
-		if float(a.lost_view)>0.55:finish(id);return
+		if float(a.lost_view)>(1.55 if kind=="Gun aim" else .55):finish(id);return
 		# Locomotion and arm animation share the existing native controller.
 		var gap:float=own.distance_to(at)
 		var walk_input:=Vector2.ZERO
-		if kind=="Gun aim" and gap>8.0 and can_see:walk_input.y=0.32
+		if kind=="Gun aim":
+			var eye:=_p(f,12)
+			if time>=float(a.get("probe_at",0.0)):
+				a.probe_at=time+.24
+				var right:=Vector3(-dir.z,0,dir.x).normalized()
+				var enemy:=_p(tf,10)
+				var strafe:=0.0
+				for side in [-1.0,1.0]:
+					var step:Vector3=right*side*.78
+					if not sandbox._visible(own,own+step):continue
+					var exposed:bool=sandbox._visible(eye+step,enemy)
+					if exposed!=can_see and (not can_see or float(a.get("next_fire",0.0))-time>.22):
+						strafe=side*.44;break
+				a.strafe=strafe
+				a.high=can_see and gap<7.0 and rng.randf()<.34 and sandbox._visible(eye,_p(tf,12))
+			walk_input.x=float(a.get("strafe",0.0))
+			if gap<2.8 and sandbox._visible(own,own-dir*.7):walk_input.y=-.38
+			elif gap>8.0 and can_see:walk_input.y=.32
+			elif not can_see and is_zero_approx(walk_input.x):walk_input.x=.28 if id%2==0 else -.28
 		if kind=="Threaten" and living.is_officer(id) and can_see:
 			if gap>1.65:walk_input.y=clampf((gap-1.5)*.30,.12,.38)
 			elif threats.surrendering(target) or (target==sandbox.hero and combat_player_move.length()<.12 and sandbox.equipped!="Gun" and t>1.0):
@@ -1055,7 +1089,7 @@ func _action_tick(id:int,dt:float)->void:
 		else:host.runtime.walk(id,0.0,0.0,host.recovery._body_heading(f))
 		var bones:=PackedFloat32Array()
 		for bone in [0,8,10,12]:bones.append_array(tf.slice(bone*7,bone*7+3))
-		var aim_point:Vector3=_p(tf,10)
+		var aim_point:Vector3=_p(tf,12 if a.get("high",false) else 10)
 		if not living.has(id) and not host.agents[id].has("held_weapon_visual"):
 			if host.runtime.set_attacker(id,bones,1)>=0:native_aim[id]=true
 			else:_point(id,aim_point,false)
@@ -1428,10 +1462,10 @@ func player_aim_tick(dt:float,move_input:Vector2)->void:
 			_shoot_ray(id,host.weapon_idx,f,want);player_fire_pending=false;player_fire_at=Vector3.INF;player_next_fire=time+sandbox.weapon_interval(host.weapon_idx)
 func _pickup(id:int)->bool:
 	if id==sandbox.hero:return false
-	if not gun_pickup or int(sandbox.role_weapon.get(id,-1))>=0:return false
+	if not gun_pickup or int(sandbox.role_weapon.get(id,-1))>=0 or is_instance_valid(Fighters.weapon_body(host,id,20)):return false
 	for prop in host.props.duplicate():
-		if is_instance_valid(prop) and prop.has_meta("weapon_index") and host.runtime.center(id).distance_to(prop.global_position)<1.1:
-			sandbox.role_weapon[id]=int(prop.get_meta("weapon_index"));remember(id,"Found weapon",-1,"happy",0.35,prop.global_position);sandbox.equip_pickup(id,prop);return true
+		if is_instance_valid(prop) and (prop.has_meta("weapon_index") or prop.has_meta("fighter_role")) and host.runtime.center(id).distance_to(prop.global_position)<1.1:
+			sandbox.role_weapon[id]=int(prop.get_meta("weapon_index",-1));remember(id,"Found weapon",-1,"happy",0.35,prop.global_position);sandbox.equip_pickup(id,prop);return true
 	return false
 func _near_gun(id:int)->Vector3:
 	if id==sandbox.hero:return Vector3.INF
@@ -1442,11 +1476,72 @@ func _near_gun(id:int)->Vector3:
 			var d:float=p.distance_to(prop.global_position)
 			if d<best:best=d;goal=prop.global_position
 	return goal
+# Revamp dummies use sparse ambient decisions, independent of Cortex chat.
+func _revamp_ambient(id:int,b:Dictionary,p:Vector3)->void:
+	b["target"]=-1;focus.erase(id);b["run"]=false
+	if not b.get("spawn_greeted",false) and host.runtime.is_balancing(id):
+		b["spawn_greeted"]=true;gesture(id,"Wave");return
+	if time<float(b.get("ambient_gaze_until",0.0)):
+		_look(id,Vector3(b["ambient_gaze"]));gaze_until[id]=time+0.6
+	if b.get("state","")=="Ambient walk" and time<float(b.get("ambient_until",0.0)) and p.distance_to(Vector3(b["goal"]))>0.65:
+		_go(id,b,p,b["goal"],false);return
+	if b.get("ambient_walk_active",false):
+		b["ambient_walk_active"]=false;b["ambient_walk_at"]=time+30.0
+	b["move"]=Vector2.ZERO;b["state"]="Idle"
+	if not b.has("ambient_walk_at"):b["ambient_walk_at"]=time+(5.0 if host.agents[id].get("animated_npc",false) else 30.0)
+	var walk_due:bool=time>=float(b["ambient_walk_at"])
+	if walk_due:b["ambient_walk_at"]=time+(8.0 if host.agents[id].get("animated_npc",false) else 30.0)
+	if walk_due and rng.randf()<(0.65 if host.agents[id].get("animated_npc",false) else 0.40):
+		var angle:float=rng.randf_range(-PI,PI)
+		var distance:float=[rng.randf_range(0.8,2.0),rng.randf_range(2.5,4.5),rng.randf_range(5.0,8.0)][rng.randi_range(0,2)]
+		var goal:Vector3=p+Vector3(sin(angle),0,cos(angle))*distance
+		if sandbox._visible(p+Vector3.UP*0.4,goal+Vector3.UP*0.4):
+			b["state"]="Ambient walk";b["ambient_walk_active"]=true;b["ambient_until"]=time+minf(15.0,3.0+distance*2.0);_go(id,b,p,goal,false);return
+	if time<float(b.get("ambient_at",0.0)):return
+	b["ambient_at"]=time+rng.randf_range(7.0,18.0)
+	var roll:float=rng.randf()
+	if roll<0.58:
+		var at:Vector3=p+Vector3(rng.randf_range(-3,3),0.5,rng.randf_range(-3,3))
+		var nearest:float=5.0
+		var friend_id:int=-1
+		for other in sandbox.brains:
+			if other==id or not sandbox._alive(other) or not physical(other) or Fighters.enemies(host,id,other):continue
+			var q:Vector3=host.runtime.center(other)
+			if p.distance_to(q)<nearest and sandbox._visible(p,q):nearest=p.distance_to(q);at=q+Vector3.UP*.4;friend_id=other
+		b["ambient_gaze"]=at;b["ambient_gaze_until"]=time+rng.randf_range(2.0,4.0)
+		_look(id,at)
+		if friend_id>=0 and rng.randf()<.55:gesture(id,["Wave","Nod","Gesture"][rng.randi_range(0,2)],friend_id)
+	elif roll<0.70:
+		gesture(id,["Wave","Nod","Shrug","Cross arms","Gesture"][rng.randi_range(0,4)])
+	elif roll<0.82:
+		voice.speak(id,["chat","happy","effort"][rng.randi_range(0,2)])
+	elif roll<0.90:
+		for prop in host.props:
+			if is_instance_valid(prop) and not prop.freeze and p.distance_to(prop.global_position)<1.2:
+				_look(id,prop.global_position);prop.apply_central_impulse((prop.global_position-p).normalized()*minf(prop.mass,8.0));gesture(id,"Gesture");break
+
 func _decide(id:int)->void:
 	if not sandbox.brains.has(id) or blocked(id) or actions.has(id):return
 	var b:Dictionary=sandbox.brains[id];var p:Vector3=host.runtime.center(id);var role:String=sandbox.roles[id]
+	if host.agents.get(id,{}).get("revamp_dummy",false):
+		if Fighters.challenge_player(self,id,b,p):return
+		var has_enemy:bool=false
+		for other in sandbox.roles:
+			if sandbox._alive(other) and Fighters.enemies(host,id,other):has_enemy=true;break
+		if int(host.agents[id].get("team",0))==0:
+			if b.has("protect") and emotions.decide(id,b,p):return
+			if threats.decide(id,b,p):return
+			if emotions._comfort_decide(id,b,p):return
+			emotions._discover(id,b,p)
+			if emotions.decide(id,b,p) or _witness_decide(id,b,p):return
+			_revamp_ambient(id,b,p);return
+		if not has_enemy:_revamp_ambient(id,b,p);return
+		_pickup(id)
+		Fighters.decide(self,id,b,p,"Sheriff" if _firearm(id) else str(sandbox.roles[id]) if is_instance_valid(Fighters.weapon_body(host,id,20)) and Fighters.PROFILES.has(sandbox.roles[id]) else "Fighter");return
 	if host.monsters.decide(self,id,b,p,role):return
-	if Fighters.PROFILES.has(role):Fighters.decide(self,id,b,p,role);return
+	if Fighters.PROFILES.has(role):
+		if not Fighters.challenge_player(self,id,b,p):Fighters.decide(self,id,b,p,role)
+		return
 	b["fear"]=maxf(0.0,float(b.get("fear",0.0))-0.015);b["anger"]=maxf(0.0,float(b.get("anger",0.0))-0.012)
 	recall(id,b)
 	if float(b.get("arrested_until",0.0))>time:b["state"]="Detained";b["move"]=Vector2.ZERO;return
@@ -1554,6 +1649,37 @@ func tick(dt:float,player_move:Vector2)->void:
 	if decide:decision_clock=0.0
 	for id in sandbox.roles.keys():
 		if not sandbox._alive(id):continue
+		if host.agents.get(id,{}).get("animated_npc",false):
+			var b:Dictionary=sandbox.brains.get(id,{})
+			var has_action:bool=actions.has(id) or restrained.has(id) or living.motion.owns(id) or emotions.owns(id) or host.recovery.action_states.has(id)
+			var active_direct:bool=host.recovery.states.get(id,{}).get("kind","")=="npc_direct"
+			var disturbed:bool=has_action or host.drag_id==id or host.recovery.frozen.has(id) or host.recovery.shot_locked(id) or host.recovery.rising(id) or host.freefall_actors.has(id) or host._awareness_busy(id) or host.taxi_holds.has(id) or host._native_owns(id) or (host.injuries!=null and host.injuries.owns(id))
+			if active_direct and (host.runtime.velocity(id).length()>4.5 or host.runtime.is_fallen(id) or host.recovery.has_cuts(id)):
+				disturbed=true
+			if active_direct and not disturbed and posmod(Engine.get_physics_frames()+id,4)==0:
+				var center:Vector3=host.runtime.center(id)
+				for prop in host.props:
+					if not is_instance_valid(prop) or prop.freeze:continue
+					var delta:Vector3=center-prop.global_position
+					var speed:Vector3=prop.linear_velocity
+					if speed.length()>1.2 and delta.length()<1.5 and speed.dot(delta)>0.1:
+						disturbed=true;break
+			if disturbed:
+				host.recovery.npc_release(id)
+			else:
+				var ai:bool=sandbox.ai_enabled and host.agents[id].get("animated_ai",true)
+				if ai and decide and not has_action and (active_direct or host.runtime.is_balancing(id)):_decide(id)
+				if not actions.has(id):
+					var input:Vector2=Vector2(b.get("move",Vector2.ZERO)) if ai else Vector2.ZERO
+					var owns:bool=host.recovery.npc_pose_tick(id,input,float(b.get("heading",0.0)),dt,host.character_profile,bool(b.get("run",false)))
+					if owns:continue
+				if not actions.has(id) and not ai:continue
+		if host.agents.get(id,{}).get("revamp_dummy",false) and physical(id) and sandbox.ai_enabled:
+			var ambient:Dictionary=sandbox.brains.get(id,{})
+			var falling:bool=host.runtime.is_fallen(id) or host.freefall_actors.has(id)
+			if falling and not bool(ambient.get("revamp_falling",false)) and time>=float(ambient.get("revamp_scream_at",0.0)):
+				voice.speak(id,"fear",2);ambient["revamp_scream_at"]=time+4.0
+			ambient["revamp_falling"]=falling
 		if host.player_motion!=null and host.player_motion.holds_physical_pose(id):continue
 		var fitted:bool=host.agents.get(id,{}).get("native_fitted",false)
 		if fitted and custom_rise.has(id):continue # Studio ticks fitted recovery once, after gameplay owners.
@@ -1593,11 +1719,13 @@ func tick(dt:float,player_move:Vector2)->void:
 			living.motion.release(id,false)
 			queued_combat.erase(id);_release_manual(id);emotions.release(id)
 			if not host.recovery.rising(id):host.runtime.walk(id,0.0,0.0,host.yaw)
-			if actions.has(id):finish(id)
+			if actions.has(id):
+				if actions[id].get("move","")=="kick":Fighters.kick_contact(self,id,actions[id],host.runtime.part_frames(id),dt)
+				finish(id)
 			# Release stale learned-walk ownership after landing, never during a native reaction.
 			if sandbox._alive(id) and host.runtime.is_fallen(id) and not host.runtime.task_running(id) and not host.recovery.shot_locked(id) and not host.freefall_actors.has(id) and not host._awareness_busy(id):
 				_stop_learned(id)
-				if not fitted and host.agents[id].get("body","Average")!="Average" and not host.monsters.relentless(id):_custom_body_rise(id,dt)
+				if host.recovery.rising(id):continue
 			elif not fitted:ground_wait.erase(id)
 			continue
 		if id!=sandbox.hero and not Fighters.PROFILES.has(str(sandbox.roles[id])):
@@ -1629,7 +1757,6 @@ func tick(dt:float,player_move:Vector2)->void:
 		if id==sandbox.hero and sandbox.equipped=="Gun":_release_manual(id);continue
 		if not physical(id):continue
 		if host.agents[id].get("body","Average")!="Average" and host.runtime.is_fallen(id):
-			if not fitted and not host.monsters.relentless(id):_custom_body_rise(id,dt)
 			continue
 		if not fitted:ground_wait.erase(id)
 		if id==sandbox.hero:
@@ -1639,7 +1766,7 @@ func tick(dt:float,player_move:Vector2)->void:
 			if sandbox.equipped=="Fists" and not manual_active.has(id):Fighters.ready_pose(self,id,sandbox.fighter_loadout,host.runtime.part_frames(id))
 			continue
 		if host.click_walk_id==id:continue # explicit Walk Here owns movement, not autonomous AI
-		if not sandbox.ai_enabled:
+		if not sandbox.ai_enabled or (host.agents[id].get("animated_npc",false) and not host.agents[id].get("animated_ai",true)):
 			living.motion.clear_physical(id)
 			living.motion.release(id)
 			emotions.release(id);_stop_learned(id);host.runtime.walk(id,0.0,0.0,0.0)
@@ -1656,7 +1783,7 @@ func tick(dt:float,player_move:Vector2)->void:
 			living.motion.release(id,false);continue
 		var b:Dictionary=sandbox.brains[id]
 		var fighter_role:String=str(sandbox.roles[id])
-		if Fighters.uses_reach_combat(host,id,fighter_role):
+		if not Fighters.Boxing.eligible(self,id) and Fighters.uses_reach_combat(host,id,fighter_role) and not (host.agents.get(id,{}).get("revamp_dummy",false) and _firearm(id)):
 			var foe:int=int(b.get("target",-1))
 			if sandbox._alive(foe) and Fighters.enemies(host,id,foe) and host.runtime.is_balancing(id) and host.recovery.feet_supported(id) and host.runtime.center(id).distance_to(sandbox.sense_center(foe))<=1.45 and sandbox._visible(host.runtime.center(id),sandbox.sense_center(foe)):
 				_stop_learned(id)
@@ -1689,7 +1816,7 @@ func tick(dt:float,player_move:Vector2)->void:
 			stamina[id]=maxf(0.0,energy(id)-dt*10.0);stamina_wait[id]=time+0.35
 		if actor_decide and looking.has(id) and not owns_gaze(id) and (host.awareness_controller==null or not host.awareness_controller.owns_gaze(id)):
 			host.runtime.message(id,"headLook start=false");looking.erase(id)
-		if actor_decide and b.get("state","")=="Idle" and rng.randf()<0.035:voice.speak(id,"chat")
+		if actor_decide and not host.agents.get(id,{}).get("revamp_dummy",false) and b.get("state","")=="Idle" and rng.randf()<0.035:voice.speak(id,"chat")
 		if actor_decide and float(b.get("pain_until",0.0))>time and rng.randf()<0.10:voice.speak(id,"sad",1)
 		if actor_decide and b.get("state","")=="Flee" and rng.randf()<0.12:voice.speak(id,"fear",1)
 		if actor_decide and b.get("state","") in ["Fight","Pursue"] and rng.randf()<0.12:voice.speak(id,"angry",1)
@@ -1987,6 +2114,7 @@ func _face_target(id:int,f:PackedFloat32Array,at:Vector3)->bool:
 	return absf(angle)<0.48
 func _damage(id:int,amount:float,source:int,point:Vector3,interrupt_combo:bool=true,part:int=-1,blunt_only:bool=false)->void:
 	if not host.agents.has(id) or not sandbox._alive(id):return
+	if amount>0.0 and host.agents[id].get("animated_npc",false):host.recovery.npc_release(id)
 	if source>=0 and amount>0.0:
 		MusicManager.combat_event();cortex.social.record_own(source,id,"hit")
 	if host.injuries!=null:
@@ -2072,6 +2200,7 @@ func _witness(victim:int,dead:bool)->void:
 	if dead:cortex.social.witness(victim,source,at,true)
 	var witnesses:Array=[]
 	for id in sandbox.brains.keys():
+		if host.agents.get(id,{}).get("revamp_dummy",false) and int(host.agents[id].get("team",0))!=0:continue
 		if id==victim or id==source or id==sandbox.hero or cortex.social.owns_event(id,victim) or hostile(id,victim) or Fighters.PROFILES.has(str(sandbox.roles.get(id,""))) or not physical(id) or blocked(id):continue
 		if actions.has(id) and actions[id]["kind"] in ["Punch","Box guard","Gun aim","Threaten","Arrest","Suplex","Grapple hold","Tackle","Grapple"]:continue
 		var b:Dictionary=sandbox.brains[id]
@@ -2279,3 +2408,17 @@ func _sheriff_reload(id:int,f:PackedFloat32Array,at:Vector3)->bool:
 		_arm_pose(out,f,14,_p(out,20)+dir*0.09,-side-Vector3.UP)
 	gesture_drive(id,out,0.85,0.0,0.0,not host.runtime.is_severed(id,16),true)
 	return true
+
+# Dedicated procedural suspension pose; no shared gesture state.
+func rope_suspension_pose(id:int,t:float)->void:
+	var f:PackedFloat32Array=host.runtime.part_frames(id)
+	if f.size()!=147:return
+	var out:PackedFloat32Array=f.duplicate()
+	var side:Vector3=(_p(f,18)-_p(f,14)).normalized()
+	var up:Vector3=(_p(f,12)-_p(f,10)).normalized()
+	var forward:Vector3=up.cross(side).normalized()
+	var neck:Vector3=_p(f,11)
+	_arm_pose(out,f,14,neck-side*0.075+forward*0.08,-up-side*0.15)
+	_arm_pose(out,f,18,neck+side*0.075+forward*0.08,-up+side*0.15)
+	gesture_drive(id,out,0.92*smoothstep(0.0,0.2,t),0.0,0.0,true,true,0.0)
+	if t<=0.05:host.runtime.message(id,"pedalLegs start=true pedalLeftLeg=true pedalRightLeg=true radius=0.30 angularSpeed=8.0 legStiffness=10.0 adaptivePedal4Dragging=true")

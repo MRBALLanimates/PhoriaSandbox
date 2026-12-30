@@ -84,36 +84,39 @@ func spawn_native(at:Vector3,body:String,custom:PackedFloat32Array,ref:Dictionar
 		var bounds:AABB=mesh_for(i,original[i]).get_aabb()
 		var center:Vector3=base.affine_inverse()*(origin+base.basis*bounds.get_center())
 		center=center.clamp(Vector3.ONE*-.5,Vector3.ONE*.5)
-		centers.append(center)
+
 		var size:Vector3=_size(original[i])
-		var radial:float=clampf(maxf(bounds.size.x/maxf(size.x,.001),bounds.size.z/maxf(size.z,.001)),.35,2.5)
+		var radial:float
 		var axial:float=clampf(bounds.size.y/maxf(size.y,.001),.35,2.5)
-		# Fred's frozen binding ABI exposes one transverse scale and one axial scale.
-		# Fit the narrower transverse dimension instead of inflating both axes.
-		if not wilma:
-			var part:Dictionary=original[i]
-			var target:Vector3=bounds.size*.98
-			radial=clampf(minf(target.x/maxf(size.x,.001),target.z/maxf(size.z,.001)),.05,2.5)
-			if part.get("boxed")!=null:
-				axial=clampf(target.y/maxf(size.y,.001),.05,2.5)
-			else:
-				# Capsule length includes both rounded ends, not just its straight segment.
-				var radius:float=float(part.radius)
-				radial=minf(radial,target.y/maxf(2.0*radius,.001))
-				var fitted_radius:float=radius*radial
-				var fitted_half:float=maxf(.0005,target.y*.5-fitted_radius)
-				axial=clampf(fitted_half/maxf(float(part.half),.001),.05,2.5)
+		# Preserve native sole height for balance. Fit transverse dimensions
+		# with one shared scale, as required by the SDK primitive API.
+		radial=clampf(sqrt(bounds.size.x*bounds.size.z/(size.x*size.z)),.35,2.5)
+		if i in [3,6]:
+			axial=1.0
+			radial=clampf(radial,1.0,1.10)
+			center=Vector3.ZERO
+		elif body!="Average" or i in [1,2,4,5]:
+			center=center.limit_length(minf(.015,size.length()*.04))
+		if host.runtime.has_method("collider_transform"):center=Vector3.ZERO
+		centers.append(center)
 		edits.append_array(PackedFloat32Array([center.x,center.y,center.z,radial,axial]))
 	var id:int=host.runtime.spawn_bound(at,body,seed,custom,PackedFloat32Array(),77.0,edits)
 	if id>=0:
 		ref["modern_visual_rig"]=original
 		ref["modern_centers"]=centers
+		ref["pose_frames"]=f
+		ref["pose_dims"]=dims
+		ref["collider_edits"]=[]
+		for i in 21:ref.collider_edits.append(edits.slice(i*5,i*5+5))
 	return id
 
 # Each pivot is expressed in the parent body frame, preserving each source limb length.
 func pose(a:Dictionary,id:int)->void:
 	var nodes:Array=a.nodes
 	var offsets:Array=a.modern_offsets
+	var native_frames:Array=[]
+	if a.get("moving_primitives",false):
+		for node in nodes:native_frames.append(node.transform)
 	# Reconstruct original body origins before applying the existing visual chain.
 	if a.has("modern_centers"):
 		for i in 21:
@@ -124,6 +127,50 @@ func pose(a:Dictionary,id:int)->void:
 		if host.runtime.is_severed(id,i):continue
 		var parent:Transform3D=nodes[parents[i]].transform
 		nodes[i].position=parent*offsets[i]
+	# Ease in the reference stance only while the native idle owns it.
+	# Rotate the remaining chain around each joint, preserving segment lengths.
+	if not wilma:
+		var ready:bool=a.get("modern_idle",false) and host.runtime.is_balancing(id) and not host.runtime.is_fallen(id)
+		var blend:=move_toward(float(a.get("stance_weight",0)),1.0 if ready else 0.0,.075 if ready else .2)
+		a.stance_weight=blend
+		if blend>0.0:
+			var side:Vector3=(nodes[13].position-nodes[17].position).slide(Vector3.UP).normalized()
+			var forward:=side.cross(Vector3.UP)
+			var unit:float=_size(a.modern_visual_rig[10]).y/_size(host.rig[10]).y
+			for i in range(9,21):
+				if host.runtime.is_severed(id,i):continue
+				var advance:=.012 if i==9 else (.062 if i in [11,12] else .038)
+				nodes[i].position+=forward*advance*unit*blend
+			for shoulder in [13,17]:
+				if host.runtime.is_severed(id,shoulder):continue
+				var sign_side:=1.0 if shoulder==13 else -1.0
+				for part in range(shoulder,shoulder+3):
+					if host.runtime.is_severed(id,part) or host.runtime.is_severed(id,part+1):break
+					var pivot:Vector3=nodes[part].position
+					var axis:Vector3=(nodes[part+1].position-pivot).normalized()
+					var outer:=side*sign_side
+					var target:=outer-Vector3.UP*.23
+					if part==shoulder+1:target=Vector3.DOWN+outer*.18-forward*.13
+					if part==shoulder+2:target=Vector3.DOWN+outer*.09+forward*.36
+					if axis.length_squared()<.9:continue
+					var turn:=Basis(Quaternion.IDENTITY.slerp(Quaternion(axis,target.normalized()),blend*.85))
+					for child in range(part,shoulder+4):
+						if host.runtime.is_severed(id,child):break
+						var t:Transform3D=nodes[child].transform
+						nodes[child].transform=Transform3D(turn*t.basis,pivot+turn*(t.origin-pivot))
+	if a.get("moving_primitives",false):
+		for i in 21:
+			if host.runtime.is_severed(id,i):continue
+			var body_frame:Transform3D=native_frames[i]
+			var center:Vector3=nodes[i].transform*a.primitive_centers[i]
+			var local:Vector3=body_frame.affine_inverse()*center
+			if a.primitive_bind.support_lock and i in [1,2,3,4,5,6]:local=Vector3.ZERO
+			var rotation:Quaternion=(body_frame.basis.inverse()*nodes[i].basis).orthonormalized().get_rotation_quaternion()
+			var packet:=PackedFloat32Array([local.x,local.y,local.z,rotation.x,rotation.y,rotation.z,rotation.w])
+			if host.runtime.collider_transform(id,i,packet)<0:
+				a.collider_error=i
+				continue
+			a.primitive_offsets[i]=local
 
 func mesh_for(i:int,d:Dictionary)->Mesh:
 	var ratio:=_size(d)/_size(host.rig[i])
@@ -141,6 +188,7 @@ func mesh_for(i:int,d:Dictionary)->Mesh:
 	var normals:PackedVector3Array=a[Mesh.ARRAY_NORMAL]
 	for j in vertices.size():
 		vertices[j]=xf*vertices[j]
+		if not wilma and i==10:vertices[j]+=rest[10].inverse()*Vector3(0,-.012,0)
 		normals[j]=(normal*normals[j]).normalized()
 	a[Mesh.ARRAY_VERTEX]=vertices;a[Mesh.ARRAY_NORMAL]=normals
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,a)
@@ -159,10 +207,22 @@ func fit(a:Dictionary)->void:
 		if i in [13,17]:offset*=settings["Shoulder width"]*.01
 		offsets.append(offset)
 	a.modern_offsets=offsets
+	a.moving_primitives=not wilma and host.runtime.has_method("collider_transform")
+	a.primitive_centers=[]
+	a.primitive_offsets=[]
+	for node in a.nodes:
+		a.primitive_centers.append(node.mesh.get_aabb().get_center())
+		a.primitive_offsets.append(Vector3.ZERO)
+	if a.moving_primitives:
+		if not a.has("primitive_bind"):a.primitive_bind={}
+		# Broad or short-leg presets need native support points.
+		a.primitive_bind.support_lock=a.body in ["Brawler","Bruiser"]
+		a.primitive_bind.centers=a.primitive_centers
+		a.primitive_bind.pivots=offsets
 	var factor:float=settings["Head size"]*.01*float(visual_rig[12].radius)/float(host.rig[12].radius)
 	for j in a.face.size():
 		var side:=1.0 if j==0 else -1.0
-		var delta:=Vector3(side*float(settings["Eye spacing"])*.0005,float(settings["Eye height"])*.001,0)
+		var delta:=Vector3(side*(float(settings["Eye spacing"])*.0005),float(settings["Eye height"])*.001-(0.005 if not wilma else 0.0),0)
 		a.face[j].transform=Transform3D(Basis.from_scale(Vector3.ONE*factor),rest[12].inverse()*Vector3(delta.x,0,delta.y)*factor)
 
 func apply(id:int)->void:
@@ -222,17 +282,22 @@ func idle(id:int,allowed:bool,busy:bool,time:float,f:PackedFloat32Array)->void:
 			var up:Vector3=q*Vector3.UP
 			if up.z<0:up=-up
 			if i>=11:q=Quaternion(up,Quaternion(side,lean*.7)*Vector3.BACK)*q
-			else:q=Quaternion(side,lean*.6)*q
+			else:q=Quaternion(side,lean*.6-(deg_to_rad(5.0) if not wilma and i==10 else 0.0))*q
 		elif i in [16,20]:
 			q=r._q(out,i-1)*rest[i-1].inverse()*rest[i]
 		else:
 			var axis:Vector3=anchor[i+1]-own[i]
 			var lateral:=side*(1.0 if i<17 else -1.0)
-			var aim:=lateral-Vector3.BACK*.18
+			var aim:=lateral-Vector3.BACK*(.18 if wilma else .32)
 			if i in [14,18]:aim=lateral*tan(deg_to_rad(idle_settings["Arm spread"]))-Vector3.BACK
 			if i in [15,19]:aim=lateral*.05+side.cross(Vector3.BACK)*(.15+breath)-Vector3.BACK
+			if not wilma:
+				var backward:Vector3=-side.cross(Vector3.BACK)
+				if i in [13,17]:aim-=Vector3.BACK*.38;aim+=backward*.095
+				else:aim+=backward*.15
 			q=Quaternion((q*axis).normalized(),aim.normalized())*q
 		var p:int=parents[i]
 		var pos:Vector3=r._p(out,p)+r._q(out,p)*anchor[i]-q*own[i]
+		if not wilma and i==10:pos+=Vector3.BACK*.004+side.cross(Vector3.BACK)*.012
 		r._write(out,i,pos,q.normalized())
 	a.modern_idle=host.runtime.stable_combat(id,out,weights,2,.18)>=0
