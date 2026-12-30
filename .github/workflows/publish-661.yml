@@ -1,0 +1,37 @@
+name: Publish Phoria 6.6.1
+on:
+  push:
+    paths: ['.github/workflows/publish-661.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 52662736056
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pattern: Phoria-hybrid-*
+          path: dist
+      - name: Publish verified builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          find dist -type f
+          for platform in ARM64 ARM32 Windows-AVX Windows-NoAVX Linux-x64; do
+            test -d "dist/Phoria-hybrid-$platform"
+            test "$(find "dist/Phoria-hybrid-$platform" -type f | wc -l)" -ge 1
+          done
+          mapfile -d '' files < <(find dist -type f \( -name '*.apk' -o -name '*.zip' -o -name '*.tar.gz' -o -name '*.ipa' \) -print0)
+          test "${#files[@]}" -ge 5
+          tag=v6.6.1
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Phoria Sandbox 6.6.1" --notes "Baked ALS hybrid movement, improved Toolgun and Physgun, and player team combat. Web export unavailable."
+          fi
+          gh release upload "$tag" "${files[@]}" --clobber
+          gh release view "$tag" --json url,assets
